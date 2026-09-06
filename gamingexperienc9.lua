@@ -1,8 +1,9 @@
 
 local URL_WORKER  = "https://mozemarket.fengjiu1122.workers.dev"
-local URL_SENDIRI = "https://raw.githubusercontent.com/framemozejiu/frame/refs/heads/main/gamingexperienc9.lua"
+local URL_SENDIRI = "https://raw.githubusercontent.com/mozenian/muje/refs/heads/main/gamingexperienc9.lua"
 
 local PLACE_MARKET = 129954712878723
+
 local TENGGANG = 24 * 60 * 60
 
 local BERKAS_KEY = "MozeMarket_Key.txt"
@@ -55,8 +56,8 @@ if HWID == "" then
         "Executor ini tidak menyediakan gethwid maupun ClientId.")
 end
 
-
 local HWID_SINGKAT = string.sub(HWID, 1, 16)
+
 
 local function bisaTulis()
     return type(writefile) == "function" and type(isfile) == "function"
@@ -79,8 +80,6 @@ local function dalamTenggang()
     return t ~= nil and (os.time() - t) < TENGGANG
 end
 
--- =========================================================================
--- JARINGAN
 local function sandi(s)
     return (string.gsub(tostring(s), "[^%w%-_%.~]", function(c)
         return string.format("%%%02X", string.byte(c))
@@ -115,8 +114,7 @@ local function jsonGet(jalur, key)
         else
             local ok, data = pcall(function() return HttpService:JSONDecode(badan) end)
             if ok and type(data) == "table" then return data end
-            -- Balasan sampai tapi bukan JSON = bukan Worker kita yang menjawab
-            -- (halaman parkir, portal wifi, proxy). Mengulang tidak menolong.
+
             return nil, "balasan bukan JSON: " .. string.gsub(string.sub(badan, 1, 60), "%s+", " ")
         end
         if percobaan < 2 then task.wait(2) end
@@ -153,7 +151,6 @@ local function layarKey(pesanAwal)
     kotak.Parent = gui
     Instance.new("UICorner", kotak).CornerRadius = UDim.new(0, 12)
 
-    -- Merah-oranye Feng Jiu, angka yang sama dengan panel web dan script market.
     local garis = Instance.new("UIStroke", kotak)
     garis.Thickness = 2
     garis.Color = Color3.fromRGB(239, 68, 68)
@@ -240,7 +237,8 @@ local function layarKey(pesanAwal)
             status.Text = "Executor tidak mendukung clipboard. HWID: " .. HWID
         end
     end)
-  
+
+    
     local sedang = false
     local function aktifkan()
         if sedang or selesai then return end
