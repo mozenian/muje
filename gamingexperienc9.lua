@@ -1,4 +1,3 @@
-
 local URL_WORKER  = "https://mozemarket.fengjiu1122.workers.dev"
 local URL_SENDIRI = "https://raw.githubusercontent.com/mozenian/muje/refs/heads/main/gamingexperienc9.lua"
 
@@ -9,7 +8,6 @@ local TENGGANG = 24 * 60 * 60
 local BERKAS_KEY = "MozeMarket_Key.txt"
 local BERKAS_OK  = "MozeMarket_Ok.txt"
 
--- =========================================================================
 local Players     = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 
@@ -57,7 +55,6 @@ if HWID == "" then
 end
 
 local HWID_SINGKAT = string.sub(HWID, 1, 16)
-
 
 local function bisaTulis()
     return type(writefile) == "function" and type(isfile) == "function"
@@ -114,7 +111,6 @@ local function jsonGet(jalur, key)
         else
             local ok, data = pcall(function() return HttpService:JSONDecode(badan) end)
             if ok and type(data) == "table" then return data end
-
             return nil, "balasan bukan JSON: " .. string.gsub(string.sub(badan, 1, 60), "%s+", " ")
         end
         if percobaan < 2 then task.wait(2) end
@@ -142,8 +138,8 @@ local function layarKey(pesanAwal)
     end
 
     local kotak = Instance.new("Frame")
-    kotak.Size = UDim2.new(0, 360, 0, 250)
-    kotak.Position = UDim2.new(0.5, -180, 0.5, -125)
+    kotak.Size = UDim2.new(0, 360, 0, 296)
+    kotak.Position = UDim2.new(0.5, -180, 0.5, -148)
     kotak.BackgroundColor3 = Color3.fromRGB(24, 24, 27)
     kotak.BorderSizePixel = 0
     kotak.Active = true
@@ -179,7 +175,7 @@ local function layarKey(pesanAwal)
     isian.Position = UDim2.new(0, 18, 0, 84)
     isian.BackgroundColor3 = Color3.fromRGB(39, 39, 42)
     isian.TextColor3 = Color3.fromRGB(244, 244, 245)
-    isian.PlaceholderText = "MZM-XXXX-XXXX-XXXX"
+    isian.PlaceholderText = "MOZE-XXXX-XXX"
     isian.Text = ""
     isian.Font = Enum.Font.Code
     isian.TextSize = 15
@@ -187,10 +183,10 @@ local function layarKey(pesanAwal)
     isian.Parent = kotak
     Instance.new("UICorner", isian).CornerRadius = UDim.new(0, 8)
 
-    local function tombol(teks, x, lebar, warna)
+    local function tombol(teks, x, lebar, warna, y)
         local b = Instance.new("TextButton")
         b.Size = UDim2.new(0, lebar, 0, 36)
-        b.Position = UDim2.new(0, x, 0, 134)
+        b.Position = UDim2.new(0, x, 0, y or 134)
         b.BackgroundColor3 = warna
         b.TextColor3 = Color3.fromRGB(255, 255, 255)
         b.Text = teks
@@ -205,9 +201,12 @@ local function layarKey(pesanAwal)
     local btnAktif = tombol("Aktifkan", 18, 180, Color3.fromRGB(239, 68, 68))
     local btnHwid  = tombol("Salin HWID", 206, 136, Color3.fromRGB(63, 63, 70))
 
-    local status = label(pesanAwal or "", 180, 56, 12, Color3.fromRGB(248, 113, 113))
+    local btnPindah = tombol("Pindahkan key ke HP ini", 18, 324,
+        Color3.fromRGB(63, 63, 70), 176)
 
-    label("HWID: " .. HWID_SINGKAT .. "...", 222, 18, 11,
+    local status = label(pesanAwal or "", 222, 56, 12, Color3.fromRGB(248, 113, 113))
+
+    label("HWID: " .. HWID_SINGKAT .. "...", 268, 18, 11,
         Color3.fromRGB(113, 113, 122))
 
     local selesai = false
@@ -238,7 +237,6 @@ local function layarKey(pesanAwal)
         end
     end)
 
-    
     local sedang = false
     local function aktifkan()
         if sedang or selesai then return end
@@ -288,13 +286,52 @@ local function layarKey(pesanAwal)
         if enter then aktifkan() end
     end)
 
+    btnPindah.MouseButton1Click:Connect(function()
+        if sedang or selesai then return end
+
+        local key = string.upper((string.gsub(isian.Text, "%s", "")))
+        if key == "" then key = baca(BERKAS_KEY) end
+        if key == "" then
+            status.TextColor3 = Color3.fromRGB(248, 113, 113)
+            status.Text = "Isi key-nya dulu, baru pindahkan."
+            return
+        end
+
+        sedang = true
+        btnPindah.Text = "Memindahkan..."
+        status.TextColor3 = Color3.fromRGB(161, 161, 170)
+        status.Text = ""
+
+        local data, galat = jsonGet("/lepas", key)
+        btnPindah.Text = "Pindahkan key ke HP ini"
+        sedang = false
+
+        if not data then
+            status.TextColor3 = Color3.fromRGB(248, 113, 113)
+            status.Text = "Gagal: " .. tostring(galat)
+            return
+        end
+        if not data.ok then
+            status.TextColor3 = Color3.fromRGB(248, 113, 113)
+            status.Text = tostring(data.pesan or "Ditolak.")
+            return
+        end
+
+        TIKET = data.tiket
+        tulis(BERKAS_KEY, key)
+        tulis(BERKAS_OK, os.time())
+        status.TextColor3 = Color3.fromRGB(134, 239, 172)
+        status.Text = tostring(data.pesan or "Berhasil.")
+        task.wait(1.2)
+        hasil = key
+        selesai = true
+    end)
+
     repeat task.wait(0.1) until selesai or gui.Parent == nil
     pcall(function() gui:Destroy() end)
     return hasil
 end
 
--- =========================================================================
--- GERBANG
 local function gerbang()
     local key = baca(BERKAS_KEY)
 
@@ -302,7 +339,6 @@ local function gerbang()
         local data, galat = jsonGet("/cek", key)
 
         if not data then
-            -- Server tidak terjangkau. TIDAK menendang, TIDAK rejoin.
             if dalamTenggang() then
                 beritahu("Mode tenggang",
                     "Server key tidak terjangkau; jalan pakai izin tersimpan. (" .. tostring(galat) .. ")")
@@ -321,8 +357,6 @@ local function gerbang()
             return key
         end
 
-        -- Device baru pada key yang masih punya slot: daftarkan sendiri, jangan
-        -- suruh buyer mengetik ulang key yang sudah tersimpan.
         if data.kode == "belum_terdaftar" then
             local red = jsonGet("/redeem", key)
             if red and red.ok then
@@ -334,9 +368,6 @@ local function gerbang()
             return layarKey(red and tostring(red.pesan) or "Gagal mendaftarkan device.")
         end
 
-        -- Ditolak dengan alasan jelas (kadaluarsa / slot penuh / diblokir).
-        -- Key tersimpan dibuang supaya layar berikutnya tidak mengulang
-        -- penolakan yang sama tanpa cara keluar.
         if data.kode == "tidak_dikenal" or data.kode == "kadaluarsa" then
             tulis(BERKAS_KEY, "")
         end
@@ -351,12 +382,6 @@ if not KEY or KEY == "" then
     return beritahu("Berhenti", "Script tidak dijalankan.")
 end
 
--- =========================================================================
--- AMBIL SCRIPT DARI WORKER
---
--- Dicoba beberapa kali: gangguan sesaat lebih sering daripada script yang
--- benar-benar hilang, dan menyerah di percobaan pertama membuat buyer mengira
--- key-nya yang bermasalah.
 local PERCOBAAN = 3
 
 local function ambilSumber()
@@ -370,9 +395,6 @@ local function ambilSumber()
         if type(isi) ~= "string" or #isi == 0 then
             galatTerakhir = "server tidak terjangkau (" .. tostring(galatHttp) .. ")"
         else
-            -- Penolakan datang sebagai komentar Lua, bukan JSON -- lihat
-            -- tolakLua() di worker_market.js. Dikenali dari awalannya supaya
-            -- pesannya bisa ditampilkan apa adanya.
             local tolak = string.match(isi, "^%-%- MOZE%-TOLAK: (.-)\n")
             if tolak then return nil, tolak end
 
@@ -394,10 +416,6 @@ if not sumber then
     return beritahu("Gagal mengambil script", tostring(galat))
 end
 
--- Penjaga berkas terpotong. Penanda harus ada di BARIS TAK-KOSONG TERAKHIR,
--- bukan sekadar ada di suatu tempat: berkas ini sendiri menyebut penandanya di
--- dalam kode pengeceknya, dan pemeriksaan "ada di mana saja" pernah membuat
--- loader memuat dirinya sendiri tanpa satu pun pesan.
 local PENANDA = "@MOZEFRAME" .. "-EOF@"
 local ekor = string.gsub(sumber, "%s+$", "")
 local awalBaris = 1
@@ -413,11 +431,6 @@ if not string.find(string.sub(ekor, awalBaris), PENANDA, 1, true) then
         .. "kemungkinan isi src:market di KV belum lengkap.")
 end
 
--- =========================================================================
--- COMPILE, LALU JALANKAN
---
--- Dipisah supaya galat SINTAKS (source di KV rusak) tidak tertukar dengan galat
--- SAAT JALAN (bug di script).
 local muat = getgenv().loadstring or loadstring
 if type(muat) ~= "function" then
     return beritahu("Executor tidak didukung", "loadstring tidak tersedia.")
@@ -428,10 +441,6 @@ if not fungsi then
     return beritahu("Script gagal compile", tostring(galatCompile))
 end
 
--- Dipakai fitur hop server di script market: sesudah teleport ia memasang
--- dirinya lagi lewat queue_on_teleport. Yang dititipkan alamat LOADER, bukan
--- alamat /s -- supaya key tidak ikut tertulis di antrean teleport, dan supaya
--- gerbang tetap berjalan di server baru.
 if URL_SENDIRI ~= "" then
     getgenv().MozeMarketURL = URL_SENDIRI
 else
