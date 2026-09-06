@@ -120,6 +120,8 @@ end
 
 local TIKET = nil
 
+local SISA_HARI = nil
+
 local function layarKey(pesanAwal)
     local gui = Instance.new("ScreenGui")
     gui.Name = "MozeMarketKey"
@@ -268,6 +270,7 @@ local function layarKey(pesanAwal)
         end
 
         TIKET = data.tiket
+        SISA_HARI = tonumber(data.sisa_hari) or SISA_HARI
         tulis(BERKAS_KEY, key)
         tulis(BERKAS_OK, os.time())
         if not bisaTulis() then
@@ -318,6 +321,7 @@ local function layarKey(pesanAwal)
         end
 
         TIKET = data.tiket
+        SISA_HARI = tonumber(data.sisa_hari) or SISA_HARI
         tulis(BERKAS_KEY, key)
         tulis(BERKAS_OK, os.time())
         status.TextColor3 = Color3.fromRGB(134, 239, 172)
@@ -352,6 +356,7 @@ local function gerbang()
         if data.ok then
             tulis(BERKAS_OK, os.time())
             local sisa = tonumber(data.sisa_hari) or 0
+            SISA_HARI = sisa
             beritahu("Key aktif", sisa >= 999999 and "Seumur hidup."
                 or ("Sisa " .. sisa .. " hari."))
             return key
@@ -361,6 +366,7 @@ local function gerbang()
             local red = jsonGet("/redeem", key)
             if red and red.ok then
                 TIKET = red.tiket
+                SISA_HARI = tonumber(red.sisa_hari) or SISA_HARI
                 tulis(BERKAS_OK, os.time())
                 beritahu("Device didaftarkan", tostring(red.pesan or ""))
                 return key
@@ -440,6 +446,11 @@ local fungsi, galatCompile = muat(sumber)
 if not fungsi then
     return beritahu("Script gagal compile", tostring(galatCompile))
 end
+
+getgenv().MozeMarketInfo = {
+    hwid = HWID_SINGKAT .. "...",
+    sisaHari = SISA_HARI,
+}
 
 if URL_SENDIRI ~= "" then
     getgenv().MozeMarketURL = URL_SENDIRI
