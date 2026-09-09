@@ -1,18 +1,139 @@
+--[[
+=============================================================================
+  MOZEFRAME — LOADER TUNGGAL + GERBANG KEY
+  Semua game. PlaceId dipetakan ke script lewat PETA di bawah.
+=============================================================================
+
+BERKAS INI DIJUAL TERPISAH DARI PAKET UTAMA
+
+MENGGANTIKAN Luaegis (mati 2026-09-09) DAN kaitun_loader.txt sekaligus. Gerbang
+key + HWID sekarang milik sendiri di Cloudflare Worker, dan satu berkas ini
+melayani ketujuh script.
+Buyer market memegang SATU baris ini saja, dan gerbangnya di sini -- bukan di
+Luaegis, bukan di panel key lama.
+
+    loadstring(game:HttpGet("<URL berkas ini>"))()
+
+ALURNYA
+
+    berkas ini  --(key + hwid)-->  Worker /cek
+                                        |  sah
+                                        v
+                             Worker /s  --> isi gamingexperienc8.lua
+                                        |
+                                        v
+                                   loadstring, jalan
+
+SOURCE TIDAK IKUT DI BERKAS INI. Yang ada cuma alamat Worker, dan alamat itu
+tidak berguna tanpa key. Inilah bedanya dengan raw.githubusercontent: di sana
+siapa pun yang tahu URL-nya bisa mengunduh script utuh tanpa key sama sekali.
+
+TIGA HAL YANG SENGAJA TIDAK DIULANG DARI SISTEM LAMA
+
+1. GAGAL JARINGAN TIDAK MENENDANG SIAPA PUN.
+   `/verify_login` yang lama memanggil forceRejoin() saat koneksi gagal:
+   teleport ke place yang sama -> script jalan lagi -> gagal lagi -> teleport
+   lagi. Lingkaran rejoin tanpa ujung, dan bot tidak pernah main. Di sini
+   kegagalan jaringan memakai MASA TENGGANG lokal (24 jam sejak cek sukses
+   terakhir); lewat itu ia berhenti dengan pesan, bukan menendang.
+
+2. JSONDecode SELALU DI DALAM pcall.
+   Yang lama tidak, dan domain kedaluwarsa yang membalas halaman parkir HTML
+   berstatus 200 membuatnya meledak di baris decode -- terbaca seperti bug
+   script, padahal servernya yang salah.
+
+3. TIDAK MEMUAT UI LIBRARY DULU.
+   uilib.lua 467 KB dan diambil dari jaringan. Gerbang harus berdiri sebelum
+   ada fetch lain, jadi layar key di bawah dibuat manual dari Instance.new.
+
+CACHE-BUST: tiap pengambilan menambahkan `&r=<os.time()>`. Bukan gaya-gayaan --
+tanpa itu perbaikan terlihat "tidak berpengaruh" sampai cache lepas sendiri.
+]]
+
+-- =========================================================================
+-- YANG PERLU DIISI  <-- dua baris ini saja
+--
+-- URL_WORKER : alamat workers.dev dari `wrangler deploy -c wrangler_market.toml`
+--              TANPA garis miring di ujung.
+-- URL_SENDIRI: alamat berkas INI setelah diunggah. Dititipkan lewat
+--              queue_on_teleport supaya script pasang diri lagi sesudah hop
+--              server. Key-nya tidak ikut dititipkan -- gerbang di bawah
+--              membacanya sendiri dari berkas tersimpan.
 local URL_WORKER  = "https://mozemarket.fengjiu1122.workers.dev"
 local URL_SENDIRI = "https://raw.githubusercontent.com/mozenian/muje/refs/heads/main/gamingexperienc9.lua"
 
-local PLACE_MARKET = 129954712878723
+-- =========================================================================
+-- PETA PLACE -> SCRIPT
+--
+-- Nilainya `f=` yang dikirim ke Worker; Worker memetakannya ke kunci KV lewat
+-- daftar putih SCRIPT di sana. Nama di sini dan di Worker HARUS sama.
+--
+-- SATU DUNIA PUNYA BANYAK PLACE. Grow a Garden berjalan di beberapa shard, dan
+-- game mengarahkan sendiri ke salah satunya saat masuk -- kalau shard-nya tidak
+-- terdaftar, loader berhenti dengan pesan, bukan diam.
+--
+-- Daftar place terkini bisa diambil dengan:
+--   curl "https://develop.roblox.com/v1/universes/<universeId>/places?limit=100"
+local PETA = {
+    -- Grow a Garden 2
+    [97598239454123]  = "w1",
+    [73504898027860]  = "w1",
+    [77085202503540]  = "w1",
+    [133438856880402] = "w1",
+    -- Fall Harvest
+    [126987765280963] = "w2",
+    [129343810645058] = "w2",
+    -- Pet Simulator 99
+    [8737899170]      = "ps99",
+    [16498369169]     = "ps99",
+    [17503543197]     = "ps99",
+    [140403681187145] = "ps99",
+    [130404940988186] = "ps99",
+    -- Steal An Egg
+    [107778070777162] = "sae",
+    -- Fish an Anime RNG
+    [74729868188364]  = "faar",
+    -- Grow a Garden 1
+    [126884695634066] = "gag1",
+    [124977557560410] = "gag1",
+    -- Trade World
+    [129954712878723] = "market",
+}
 
+-- Override eksplisit, dipakai tool yang TIDAK terikat PlaceId (harvest, mail).
+-- Baris yang dibagikan generator menyetelnya sebelum memanggil loader ini:
+--     getgenv().MozeF = "mail"
+--     loadstring(game:HttpGet("<loader>"))()
+-- Kalau diisi, PETA tidak dilihat sama sekali.
+local F = (function()
+    local paksa = rawget(getgenv(), "MozeF")
+    if type(paksa) == "string" and paksa ~= "" then return paksa end
+    return PETA[game.PlaceId]
+end)()
+
+-- Masa tenggang saat gerbang tidak bisa memutuskan. 24 jam: cukup panjang untuk
+-- menutupi gangguan sesaat, cukup pendek supaya key yang dicabut tidak hidup
+-- berhari-hari.
+--
+-- BATASNYA HARUS DISADARI, JANGAN DIJANJIKAN LEBIH: tenggang ini TIDAK membuat
+-- script jalan waktu Worker benar-benar mati. Sourcenya juga ada di Worker,
+-- jadi kalau ia tak terjangkau, tidak ada yang bisa dijalankan. Yang ditutupi
+-- tenggang cuma kegagalan SEBAGIAN -- /cek gagal sesaat sementara /s masih
+-- terlayani. Itu harga dari menahan source di server, dan itu memang disengaja.
 local TENGGANG = 24 * 60 * 60
 
+-- Nama berkasnya SENGAJA tidak diganti walau loader ini bukan cuma market lagi.
+-- Buyer Trade World yang sudah aktif akan kehilangan key tersimpannya kalau
+-- namanya berubah, dan mereka harus mengetik ulang tanpa alasan.
 local BERKAS_KEY = "MozeMarket_Key.txt"
 local BERKAS_OK  = "MozeMarket_Ok.txt"
 
+-- =========================================================================
 local Players     = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 
 local function beritahu(judul, isi)
-    warn("[MARKET] " .. judul .. " -- " .. isi)
+    warn("[MOZEFRAME] " .. judul .. " -- " .. isi)
     pcall(function()
         game:GetService("StarterGui"):SetCore("SendNotification", {
             Title = judul, Text = isi, Duration = 10,
@@ -24,17 +145,37 @@ if URL_WORKER == "" then
     return beritahu("Loader belum diisi", "URL_WORKER masih kosong di baris atas.")
 end
 
-if game.PlaceId ~= PLACE_MARKET then
-    return beritahu("Bukan Trade World",
-        "Script market cuma untuk place " .. PLACE_MARKET .. ". Kamu di " .. game.PlaceId .. ".")
+-- Dicek sebelum menyentuh jaringan sama sekali. Kalau nanti Trade World punya
+-- place kedua (seperti GaG1 punya [New Players]), tambahkan di sini -- gejala
+-- "script diam saja" jauh lebih mahal daripada satu baris cek.
+if not F then
+    return beritahu("Place belum terdaftar",
+        "PlaceId " .. tostring(game.PlaceId) .. " belum ada di PETA loader. "
+        .. "Kalau ini shard baru, tambahkan barisnya.")
 end
 
+-- =========================================================================
+-- EKSEKUSI ULANG: BUANG YANG LAMA, JANGAN TOLAK YANG BARU
+--
+-- Alasannya sama seperti di loader utama: penanda "sudah jalan" disimpan di
+-- getgenv() yang bertahan melintasi rejoin di banyak executor, jadi menolak
+-- eksekusi kedua berarti ikut menolak eksekusi pertama di server baru.
 do
     local f = getgenv().MozeMarketStop
     if type(f) == "function" then pcall(f) end
     getgenv().MozeframeGen = (tonumber(getgenv().MozeframeGen) or 0) + 1
 end
 
+-- =========================================================================
+-- HWID
+--
+-- Pola yang sama dengan berkas-berkas lama di repo ini. gethwid() tidak ada di
+-- semua executor; ClientId dipakai sebagai cadangan -- ia per-instalasi, bukan
+-- per-perangkat, jadi install ulang executor memakan satu slot baru. Itu batas
+-- yang jujur, bukan sesuatu yang bisa diperbaiki dari sini.
+--
+-- TIDAK DIPOTONG. Sistem lama memotongnya jadi 10 karakter dan device berbeda
+-- bertabrakan jadi satu.
 local function ambilHwid()
     local h
     pcall(function() h = gethwid and gethwid() end)
@@ -54,8 +195,12 @@ if HWID == "" then
         "Executor ini tidak menyediakan gethwid maupun ClientId.")
 end
 
+-- Yang dipendekkan cuma yang DITAMPILKAN di layar key; yang dikirim ke server
+-- tetap utuh.
 local HWID_SINGKAT = string.sub(HWID, 1, 16)
 
+-- =========================================================================
+-- BERKAS TERSIMPAN
 local function bisaTulis()
     return type(writefile) == "function" and type(isfile) == "function"
 end
@@ -77,6 +222,8 @@ local function dalamTenggang()
     return t ~= nil and (os.time() - t) < TENGGANG
 end
 
+-- =========================================================================
+-- JARINGAN
 local function sandi(s)
     return (string.gsub(tostring(s), "[^%w%-_%.~]", function(c)
         return string.format("%%%02X", string.byte(c))
@@ -96,9 +243,16 @@ local function httpGet(url)
     return nil, nil, tostring(isi)
 end
 
+-- Semua rute JSON Worker membalas HTTP 200 walau isinya penolakan, justru
+-- supaya cabang ini tidak perlu membedakan "ditolak" dari "tidak sampai".
+-- Yang sampai selalu bisa di-decode; yang gagal decode berarti bukan Worker
+-- kita yang menjawab.
 local function jsonGet(jalur, key)
     local galatTerakhir = "tidak diketahui"
 
+    -- Dua percobaan. Pengambilan source di bawah sudah punya percobaan ulang,
+    -- dan tanpa yang sama di sini satu gangguan sesaat pada /cek menghentikan
+    -- sesi -- padahal Worker-nya sehat.
     for percobaan = 1, 2 do
         local url = URL_WORKER .. jalur
             .. "?key=" .. sandi(key)
@@ -111,6 +265,8 @@ local function jsonGet(jalur, key)
         else
             local ok, data = pcall(function() return HttpService:JSONDecode(badan) end)
             if ok and type(data) == "table" then return data end
+            -- Balasan sampai tapi bukan JSON = bukan Worker kita yang menjawab
+            -- (halaman parkir, portal wifi, proxy). Mengulang tidak menolong.
             return nil, "balasan bukan JSON: " .. string.gsub(string.sub(badan, 1, 60), "%s+", " ")
         end
         if percobaan < 2 then task.wait(2) end
@@ -118,10 +274,22 @@ local function jsonGet(jalur, key)
     return nil, galatTerakhir
 end
 
+-- Tiket sekali pakai dari /redeem. Diperlukan karena catatan pendaftaran
+-- device butuh beberapa detik untuk terlihat di seluruh jaringan Cloudflare --
+-- terukur 2026-09-05: /cek tepat sesudah /redeem masih menjawab
+-- "belum_terdaftar". Tanpa tiket, buyer ditolak persis di percobaan
+-- pertamanya, yaitu kegagalan yang paling mahal.
 local TIKET = nil
 
+-- Sisa hari key, dari balasan server mana pun yang menyebutkannya. Dipakai
+-- HANYA untuk ditampilkan di panel Status script market -- key-nya sendiri
+-- tidak pernah dikirim ke sana.
 local SISA_HARI = nil
 
+-- =========================================================================
+-- LAYAR KEY
+--
+-- Dibuat manual, bukan lewat uilib: lihat alasan nomor 3 di kepala berkas.
 local function layarKey(pesanAwal)
     local gui = Instance.new("ScreenGui")
     gui.Name = "MozeMarketKey"
@@ -149,6 +317,7 @@ local function layarKey(pesanAwal)
     kotak.Parent = gui
     Instance.new("UICorner", kotak).CornerRadius = UDim.new(0, 12)
 
+    -- Merah-oranye Feng Jiu, angka yang sama dengan panel web dan script market.
     local garis = Instance.new("UIStroke", kotak)
     garis.Thickness = 2
     garis.Color = Color3.fromRGB(239, 68, 68)
@@ -168,8 +337,8 @@ local function layarKey(pesanAwal)
         return t
     end
 
-    label("MOZEFRAME MARKET", 16, 24, 18, Color3.fromRGB(249, 115, 22), true)
-    label("Trade World - masukkan key untuk mengaktifkan device ini.",
+    label("MOZEFRAME", 16, 24, 18, Color3.fromRGB(249, 115, 22), true)
+    label("Masukkan key untuk mengaktifkan device ini.",
         42, 32, 12, Color3.fromRGB(161, 161, 170))
 
     local isian = Instance.new("TextBox")
@@ -203,17 +372,28 @@ local function layarKey(pesanAwal)
     local btnAktif = tombol("Aktifkan", 18, 180, Color3.fromRGB(239, 68, 68))
     local btnHwid  = tombol("Salin HWID", 206, 136, Color3.fromRGB(63, 63, 70))
 
+    -- GANTI HP: tombol ini melepas device lama LALU mengikat HP ini dalam satu
+    -- permintaan. Sengaja bukan sekadar "lepas": kalau ia cuma menghapus, HP ini
+    -- harus mendaftar ulang lewat /redeem, dan pada jendela basi KV daftar lama
+    -- masih terlihat penuh -- yang dipertahankan justru HP LAMA.
+    --
+    -- Berjeda 3 hari di sisi server. Tanpa jeda, satu key yang dibagi dua orang
+    -- tinggal dipakai gantian dan batas device tidak berarti apa-apa.
     local btnPindah = tombol("Pindahkan key ke HP ini", 18, 324,
         Color3.fromRGB(63, 63, 70), 176)
 
     local status = label(pesanAwal or "", 222, 56, 12, Color3.fromRGB(248, 113, 113))
 
+    -- HWID ditampilkan sebagian supaya buyer bisa mencocokkan saat minta reset,
+    -- tanpa perlu menyalinnya lebih dulu.
     label("HWID: " .. HWID_SINGKAT .. "...", 268, 18, 11,
         Color3.fromRGB(113, 113, 122))
 
     local selesai = false
     local hasil = nil
 
+    -- Tombol tutup. Tanpa ini layar tidak punya jalan keluar sama sekali, dan
+    -- "script saya nyangkut di layar key" jadi keluhan yang tidak perlu ada.
     local btnTutup = Instance.new("TextButton")
     btnTutup.Size = UDim2.new(0, 28, 0, 28)
     btnTutup.Position = UDim2.new(1, -36, 0, 8)
@@ -239,6 +419,10 @@ local function layarKey(pesanAwal)
         end
     end)
 
+    -- Satu fungsi, dua pemicu: tombol dan Enter di kotak isian. Buyer HP hampir
+    -- selalu menekan Enter, dan tanpa jalur itu layarnya terlihat menggantung.
+    -- `sedang` mencegah dua permintaan /redeem berangkat dari klik ganda -- dua
+    -- tulis KV untuk satu device, dan jatah tulis harian tidak besar.
     local sedang = false
     local function aktifkan()
         if sedang or selesai then return end
@@ -292,6 +476,9 @@ local function layarKey(pesanAwal)
     btnPindah.MouseButton1Click:Connect(function()
         if sedang or selesai then return end
 
+        -- Key diambil dari kotak isian; kalau kosong, dari yang tersimpan.
+        -- Buyer yang HP-nya ditolak "slot penuh" sudah punya key tersimpan dan
+        -- tidak perlu mengetiknya ulang cuma untuk memindahkan.
         local key = string.upper((string.gsub(isian.Text, "%s", "")))
         if key == "" then key = baca(BERKAS_KEY) end
         if key == "" then
@@ -320,6 +507,8 @@ local function layarKey(pesanAwal)
             return
         end
 
+        -- Tiketnya dipakai supaya /s bisa dilayani sekarang juga, tanpa menunggu
+        -- catatan barunya menyebar ke seluruh edge.
         TIKET = data.tiket
         SISA_HARI = tonumber(data.sisa_hari) or SISA_HARI
         tulis(BERKAS_KEY, key)
@@ -336,6 +525,8 @@ local function layarKey(pesanAwal)
     return hasil
 end
 
+-- =========================================================================
+-- GERBANG
 local function gerbang()
     local key = baca(BERKAS_KEY)
 
@@ -343,6 +534,7 @@ local function gerbang()
         local data, galat = jsonGet("/cek", key)
 
         if not data then
+            -- Server tidak terjangkau. TIDAK menendang, TIDAK rejoin.
             if dalamTenggang() then
                 beritahu("Mode tenggang",
                     "Server key tidak terjangkau; jalan pakai izin tersimpan. (" .. tostring(galat) .. ")")
@@ -362,6 +554,8 @@ local function gerbang()
             return key
         end
 
+        -- Device baru pada key yang masih punya slot: daftarkan sendiri, jangan
+        -- suruh buyer mengetik ulang key yang sudah tersimpan.
         if data.kode == "belum_terdaftar" then
             local red = jsonGet("/redeem", key)
             if red and red.ok then
@@ -374,6 +568,9 @@ local function gerbang()
             return layarKey(red and tostring(red.pesan) or "Gagal mendaftarkan device.")
         end
 
+        -- Ditolak dengan alasan jelas (kadaluarsa / slot penuh / diblokir).
+        -- Key tersimpan dibuang supaya layar berikutnya tidak mengulang
+        -- penolakan yang sama tanpa cara keluar.
         if data.kode == "tidak_dikenal" or data.kode == "kadaluarsa" then
             tulis(BERKAS_KEY, "")
         end
@@ -388,12 +585,21 @@ if not KEY or KEY == "" then
     return beritahu("Berhenti", "Script tidak dijalankan.")
 end
 
+-- =========================================================================
+-- AMBIL SCRIPT DARI WORKER
+--
+-- Dicoba beberapa kali: gangguan sesaat lebih sering daripada script yang
+-- benar-benar hilang, dan menyerah di percobaan pertama membuat buyer mengira
+-- key-nya yang bermasalah.
 local PERCOBAAN = 3
 
 local function ambilSumber()
     local galatTerakhir = "tidak diketahui"
     for percobaan = 1, PERCOBAAN do
-        local url = URL_WORKER .. "/s?key=" .. sandi(KEY) .. "&hwid=" .. sandi(HWID)
+        -- `f` menentukan script mana yang dilayani. Tanpa ini Worker jatuh ke
+        -- bawaan "market" dan tiap game akan menerima script Trade World.
+        local url = URL_WORKER .. "/s?f=" .. sandi(F)
+            .. "&key=" .. sandi(KEY) .. "&hwid=" .. sandi(HWID)
             .. "&r=" .. tostring(os.time()) .. tostring(percobaan)
         if TIKET then url = url .. "&tiket=" .. sandi(TIKET) end
 
@@ -401,6 +607,9 @@ local function ambilSumber()
         if type(isi) ~= "string" or #isi == 0 then
             galatTerakhir = "server tidak terjangkau (" .. tostring(galatHttp) .. ")"
         else
+            -- Penolakan datang sebagai komentar Lua, bukan JSON -- lihat
+            -- tolakLua() di worker_market.js. Dikenali dari awalannya supaya
+            -- pesannya bisa ditampilkan apa adanya.
             local tolak = string.match(isi, "^%-%- MOZE%-TOLAK: (.-)\n")
             if tolak then return nil, tolak end
 
@@ -422,6 +631,10 @@ if not sumber then
     return beritahu("Gagal mengambil script", tostring(galat))
 end
 
+-- Penjaga berkas terpotong. Penanda harus ada di BARIS TAK-KOSONG TERAKHIR,
+-- bukan sekadar ada di suatu tempat: berkas ini sendiri menyebut penandanya di
+-- dalam kode pengeceknya, dan pemeriksaan "ada di mana saja" pernah membuat
+-- loader memuat dirinya sendiri tanpa satu pun pesan.
 local PENANDA = "@MOZEFRAME" .. "-EOF@"
 local ekor = string.gsub(sumber, "%s+$", "")
 local awalBaris = 1
@@ -434,9 +647,14 @@ end
 if not string.find(string.sub(ekor, awalBaris), PENANDA, 1, true) then
     return beritahu("Script terpotong",
         "Penanda akhir tidak ada. Diterima " .. #sumber .. " byte -- "
-        .. "kemungkinan isi src:market di KV belum lengkap.")
+        .. "kemungkinan isi src:" .. tostring(F) .. " di KV belum lengkap.")
 end
 
+-- =========================================================================
+-- COMPILE, LALU JALANKAN
+--
+-- Dipisah supaya galat SINTAKS (source di KV rusak) tidak tertukar dengan galat
+-- SAAT JALAN (bug di script).
 local muat = getgenv().loadstring or loadstring
 if type(muat) ~= "function" then
     return beritahu("Executor tidak didukung", "loadstring tidak tersedia.")
@@ -447,6 +665,12 @@ if not fungsi then
     return beritahu("Script gagal compile", tostring(galatCompile))
 end
 
+-- Dipakai fitur hop server di script market: sesudah teleport ia memasang
+-- dirinya lagi lewat queue_on_teleport. Yang dititipkan alamat LOADER, bukan
+-- alamat /s -- supaya key tidak ikut tertulis di antrean teleport, dan supaya
+-- gerbang tetap berjalan di server baru.
+-- Dititipkan ke script market untuk panel Status. Script market TIDAK PERNAH
+-- menyentuh key: yang dikirim cuma HWID dan sisa hari, tidak ada key di sini.
 getgenv().MozeMarketInfo = {
     hwid = HWID_SINGKAT .. "...",
     sisaHari = SISA_HARI,
