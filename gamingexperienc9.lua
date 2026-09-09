@@ -120,7 +120,16 @@ end)()
 -- jadi kalau ia tak terjangkau, tidak ada yang bisa dijalankan. Yang ditutupi
 -- tenggang cuma kegagalan SEBAGIAN -- /cek gagal sesaat sementara /s masih
 -- terlayani. Itu harga dari menahan source di server, dan itu memang disengaja.
-local TENGGANG = 24 * 60 * 60
+-- Masa tenggang saat gerbang tidak bisa MENJAWAB (bukan saat ia menolak).
+--
+-- Dulu 24 jam karena gerbangnya menumpang VPS yang sering mati. Sekarang ia
+-- Cloudflare Worker -- jauh lebih jarang tidak terjangkau, dan jendela 24 jam
+-- berarti key yang baru dicabut masih bisa dipakai sehari penuh. 15 menit
+-- cukup menutupi gangguan jaringan sesaat di sisi buyer.
+--
+-- Ini TIDAK menyentuh key kadaluarsa: yang kadaluarsa dijawab TEGAS oleh server
+-- ("kadaluarsa"), dan jawaban tegas tidak pernah lewat jalur tenggang.
+local TENGGANG = 15 * 60
 
 -- Nama berkasnya SENGAJA tidak diganti walau loader ini bukan cuma market lagi.
 -- Buyer Trade World yang sudah aktif akan kehilangan key tersimpannya kalau
@@ -527,14 +536,68 @@ end
 
 -- =========================================================================
 -- GERBANG
+--- Key bisa datang dari EMPAT tempat, dan urutannya penting.
+---
+--- Yang paling menentukan `script_key`. Itu konvensi Luaegis, dan SELURUH
+--- potongan yang sudah beredar di tangan buyer memakainya:
+---
+---     script_key = "V0A2..."
+---     loadstring(game:HttpGet("<loader>"))()
+---
+--- Loader ini semula tidak membacanya sama sekali, jadi buyer yang menempel
+--- potongan lamanya tetap dimintai key lewat layar gerbang -- padahal key-nya
+--- sudah ada di baris pertama. Di mesin penjual gejalanya tidak muncul, karena
+--- di sana MozeMarket_Key.txt sudah lama tersimpan.
+---
+--- Berkas simpanan ditaruh SESUDAH keduanya: kalau buyer mengganti key di
+--- potongannya (perpanjangan, key baru), yang baru harus menang atas yang lama.
+local function cariKey()
+    local k = ""
+    -- 1. script_key -- konvensi Luaegis, dipakai semua potongan lama.
+    pcall(function()
+        local g = (type(getgenv) == "function" and getgenv()) or nil
+        if g and type(g.script_key) == "string" then k = g.script_key end
+        if k == "" and type(script_key) == "string" then k = script_key end
+    end)
+    -- 2. PanelKey dari config panel web.
+    if k == "" then
+        pcall(function()
+            local c = getgenv().MuzeAutoBuyConfig
+            if type(c) == "table" and type(c.PanelKey) == "string" then k = c.PanelKey end
+        end)
+    end
+    -- 3. MuzeKey.txt -- dipakai user VIP dengan master key.
+    if k == "" then
+        pcall(function()
+            if isfile and readfile and isfile("MuzeKey.txt") then k = readfile("MuzeKey.txt") end
+        end)
+    end
+    -- 4. Simpanan dari layar gerbang -- PALING BAWAH, dan itu disengaja.
+    --    Kalau buyer memperpanjang dan menempel potongan berisi key BARU,
+    --    key baru itu harus menang atas yang lama tersimpan. Urutan terbalik
+    --    akan membuatnya memakai key kadaluarsa selamanya tanpa sebab yang
+    --    kelihatan.
+    local dariSimpanan = false
+    if k == "" then
+        k = baca(BERKAS_KEY)
+        if k ~= "" then dariSimpanan = true end
+    end
+    return (string.gsub(tostring(k or ""), "^%s*(.-)%s*$", "%1")), dariSimpanan
+end
+
 local function gerbang()
-    local key = baca(BERKAS_KEY)
+    local key, dariSimpanan = cariKey()
 
     if key ~= "" then
         local data, galat = jsonGet("/cek", key)
 
         if not data then
             -- Server tidak terjangkau. TIDAK menendang, TIDAK rejoin.
+            --
+            -- Tenggang cuma berlaku untuk key yang PERNAH lolos di device ini
+            -- (ada penanda MozeMarket_Ok.txt). Key yang baru pertama kali
+            -- ditempel dan belum pernah divalidasi tidak boleh menumpang
+            -- gangguan jaringan untuk jalan.
             if dalamTenggang() then
                 beritahu("Mode tenggang",
                     "Server key tidak terjangkau; jalan pakai izin tersimpan. (" .. tostring(galat) .. ")")
@@ -571,8 +634,12 @@ local function gerbang()
         -- Ditolak dengan alasan jelas (kadaluarsa / slot penuh / diblokir).
         -- Key tersimpan dibuang supaya layar berikutnya tidak mengulang
         -- penolakan yang sama tanpa cara keluar.
-        if data.kode == "tidak_dikenal" or data.kode == "kadaluarsa" then
+        -- `diblokir` ikut dibuang: key yang dicabut penjual tidak boleh
+        -- tertinggal di berkas dan dicoba lagi tiap kali masuk.
+        if data.kode == "tidak_dikenal" or data.kode == "kadaluarsa"
+           or data.kode == "diblokir" then
             tulis(BERKAS_KEY, "")
+            tulis(BERKAS_OK, "")
         end
         return layarKey(tostring(data.pesan or "Key ditolak."))
     end
