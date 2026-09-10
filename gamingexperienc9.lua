@@ -98,6 +98,8 @@ local PETA = {
     [124977557560410] = "gag1",
     -- Trade World
     [129954712878723] = "market",
+    -- Anime Dice
+    [113290951185459] = "dice",
 }
 
 -- Override eksplisit, dipakai tool yang TIDAK terikat PlaceId (harvest, mail).
