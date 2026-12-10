@@ -31,6 +31,10 @@ end
 -- Prefix nama bot. "Bot" lama (nama persis) tetap didukung demi kompatibel.
 local PREFIX = string.lower(tostring(opt("BotPrefix", opt("Bot", "footlessbird"))))
 local INDEX = opt("IndexKeys", { "Hiei (Darkness Flame)", "The Batman Who Laughs" })
+-- Mutasi WAJIB untuk unit index yang dikirim. "" / false = tidak dibatasi mutasi.
+local MUTASI = opt("IndexMutation", "Demonic")
+if MUTASI == false then MUTASI = "" end
+MUTASI = tostring(MUTASI)
 local JUMLAH_RANDOM = tonumber(opt("RandomCount", 3)) or 3
 local LOG = opt("Log", true) ~= false
 local MAKS_TOLAK = tonumber(opt("MaksTolak", 5)) or 5
@@ -39,6 +43,15 @@ local MAKS_BOT = tonumber(opt("MaksBot", 0)) or 0
 
 local INDEX_SET = {}
 for _, k in ipairs(INDEX) do INDEX_SET[k] = true end
+
+-- Unit index yang sah: nama cocok DAN (kalau MUTASI diisi) mutasinya cocok.
+-- Field unit adalah .Mutation (string key, mis. "Demonic"); unit polos nil.
+-- Bandingkan tanpa peduli huruf besar/kecil.
+local function unitIndexSah(u)
+	if not INDEX_SET[u.CharacterName] then return false end
+	if MUTASI == "" then return true end
+	return string.lower(tostring(u.Mutation or "")) == string.lower(MUTASI)
+end
 
 _G.__SAAP_TM_GEN = (_G.__SAAP_TM_GEN or 0) + 1
 local GEN = _G.__SAAP_TM_GEN
@@ -121,13 +134,14 @@ local function pilihKirim()
 	local semua = backpackUnits()
 	local ketemu, nonIndex = {}, {}
 	for _, u in ipairs(semua) do
-		if INDEX_SET[u.CharacterName] then
+		if unitIndexSah(u) then
 			-- kalau ada duplikat, pakai yang ClaimedAt tertinggi
 			local lama = ketemu[u.CharacterName]
 			if not lama or (tonumber(u.ClaimedAt) or 0) > (tonumber(lama.ClaimedAt) or 0) then
 				ketemu[u.CharacterName] = u
 			end
-		else
+		elseif not INDEX_SET[u.CharacterName] then
+			-- Unit index dengan mutasi SALAH tidak boleh jadi fodder random.
 			nonIndex[#nonIndex + 1] = u
 		end
 	end
@@ -137,7 +151,8 @@ local function pilihKirim()
 		if not ketemu[k] then kurang[#kurang + 1] = k end
 	end
 	if #kurang > 0 then
-		return nil, "unit index tidak ada di backpack: " .. table.concat(kurang, ", ")
+		local label = (MUTASI ~= "" and (MUTASI .. " ") or "") .. "index"
+		return nil, "unit " .. label .. " tidak ada di backpack: " .. table.concat(kurang, ", ")
 	end
 
 	table.sort(nonIndex, function(a, b)
