@@ -25,6 +25,12 @@ end
 
 local MAIN = tostring(opt("Main", "")) -- username akun main, WAJIB diisi
 local INDEX = opt("IndexKeys", { "Hiei (Darkness Flame)", "The Batman Who Laughs" })
+-- Mutasi unit index yang dibalikin -- WAJIB sama dengan yang dikirim main,
+-- supaya yang kembali adalah unit Demonic yang baru diterima, bukan HIEL polos
+-- nyasar milik bot. "" / false = tidak dibatasi mutasi.
+local MUTASI = opt("IndexMutation", "Demonic")
+if MUTASI == false then MUTASI = "" end
+MUTASI = tostring(MUTASI)
 local LOG = opt("Log", true) ~= false
 local MAKS_TOLAK = tonumber(opt("MaksTolak", 5)) or 5
 
@@ -142,12 +148,20 @@ local function backpackUnits()
 	return list
 end
 
+-- Unit index sah: nama cocok DAN (kalau diisi) mutasi cocok. Field .Mutation
+-- string key ("Demonic"); unit polos nil. Bandingkan tanpa peduli huruf.
+local function unitIndexSah(u)
+	if not INDEX_SET[u.CharacterName] then return false end
+	if MUTASI == "" then return true end
+	return string.lower(tostring(u.Mutation or "")) == string.lower(MUTASI)
+end
+
 -- Satu Id per key index. Kalau bot punya lebih dari satu (mis. dari siklus
 -- lama), pilih yang PALING BARU diklaim -- itu yang baru saja diterima.
 local function idIndexDibalikin()
 	local terbaik = {}
 	for _, u in ipairs(backpackUnits()) do
-		if INDEX_SET[u.CharacterName] then
+		if unitIndexSah(u) then
 			local lama = terbaik[u.CharacterName]
 			if not lama or (tonumber(u.ClaimedAt) or 0) > (tonumber(lama.ClaimedAt) or 0) then
 				terbaik[u.CharacterName] = u
