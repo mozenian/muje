@@ -40,6 +40,10 @@ local LOG = opt("Log", true) ~= false
 local MAKS_TOLAK = tonumber(opt("MaksTolak", 5)) or 5
 -- Berhenti sesudah sekian bot (0 = tanpa batas, keliling sampai di-stop).
 local MAKS_BOT = tonumber(opt("MaksBot", 0)) or 0
+-- Berapa kali Request dikirim ke SATU bot sebelum menyerah dan lanjut bot lain.
+-- Tanpa ini main nyangkut selamanya di bot pertama yang tak merespons -- itu
+-- "bingung mau trade mana dulu" saat banyak bot di server.
+local MAKS_REQUEST = tonumber(opt("MaksRequest", 3)) or 3
 
 local INDEX_SET = {}
 for _, k in ipairs(INDEX) do INDEX_SET[k] = true end
@@ -291,6 +295,7 @@ local function satuSiklus(bot)
 	siklusSelesai = false
 	sudahOffer, lastReady, lastAccept = false, nil, nil
 	curUid = bot.UserId
+	local reqCoba = 0
 
 	kirimIds = (function()
 		local ids, info = pilihKirim()
@@ -317,11 +322,18 @@ local function satuSiklus(bot)
 				S.fase = "TradeUnlocked belum aktif di main"
 				task.wait(2)
 			else
-				S.fase = "request ke " .. bot.Name
-				local ok = panggil("Request", curUid)
-				if ok then log("request ke", bot.Name) end
-				for _ = 1, 20 do
-					task.wait(1)
+				-- Menyerah sesudah MAKS_REQUEST kali tak direspons, lalu outer
+				-- loop menaruhnya di cooldown dan mencoba bot berikutnya. Ini
+				-- yang mencegah main macet di satu bot yang tak mau trade.
+				reqCoba = reqCoba + 1
+				if reqCoba > MAKS_REQUEST then
+					return false, "tak merespons " .. MAKS_REQUEST .. "x, lanjut bot lain"
+				end
+				S.fase = "request ke " .. bot.Name .. " (" .. reqCoba .. "/" .. MAKS_REQUEST .. ")"
+				panggil("Request", curUid)
+				log("request ke", bot.Name, reqCoba)
+				for _ = 1, 10 do
+					task.wait(0.8)
 					if inTrade or not hidup() then break end
 				end
 			end
