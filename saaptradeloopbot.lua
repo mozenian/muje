@@ -104,6 +104,7 @@ end
 local function claimIndex()
 	if type(Remotes) ~= "table" or type(Remotes.Get) ~= "function" then return 0 end
 	local Claim = Remotes.Get("Index", "ClaimReward")
+	local GetState = Remotes.Get("Index", "GetState")
 	if not Claim then return 0 end
 
 	local mutasi = {}
@@ -125,8 +126,19 @@ local function claimIndex()
 			task.wait(0.35)
 		end
 	end
-	kuras(nil)
-	for _, m in ipairs(mutasi) do kuras(m) task.wait(0.35) end
+
+	-- Jeda settle + beberapa percobaan: trade BARU tutup, server kadang belum
+	-- mendaftarkan unit yang diterima, jadi tembakan pertama bisa nihil.
+	task.wait(1.5)
+	local nihil = 0
+	for _ = 1, 4 do
+		local sebelum = total
+		kuras(nil)
+		for _, m in ipairs(mutasi) do kuras(m); task.wait(0.15) end
+		if total == sebelum then nihil = nihil + 1 else nihil = 0 end
+		if nihil >= 2 then break end
+		task.wait(1.5)
+	end
 	return total
 end
 
