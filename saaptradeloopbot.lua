@@ -1,14 +1,18 @@
 --[[
 	Trade loop (tutorial) — SISI BOT (penerima) — Steal an Anime Pack.
 
-	Disederhanakan 2026-12-12: dulu terima 5 unit -> claim all index -> kirim 2
-	index balik ke main. Sekarang cuma:
-	  Terima trade dari main. Titik. Tidak claim index, tidak balikin apa pun.
-
 	Bot = penerima pasif: selama jalan ia melayani SETIAP Request dari main
-	(Ready + Accept), menerima 3 unit, lalu siap lagi. Tutorial cukup satu trade;
+	(Ready + Accept), menerima unit, lalu siap lagi. Tutorial cukup satu trade;
 	menerima lebih dari sekali tidak masalah. Dihentikan manual (atau oleh user
 	saat main sudah keliling semua bot).
+
+	CLAIM INDEX menyatu di sini (2026-12-13), BUKAN script terpisah: tiap kali
+	unit baru masuk lewat trade, entri Index yang baru terbuka ditebus hadiahnya
+	(Cash/Speed/Boost). "Index Unlocked" menempel permanen begitu sebuah unit
+	PERNAH dimiliki, jadi hadiahnya tetap bisa diklaim walau unit-nya ditrade
+	keluar lagi. Mekanisme claim diukur di saap_claim_index.lua: Claim All di UI
+	cuma menyambar mutasi terpilih, jadi "all" sungguhan WAJIB diulang untuk entri
+	polos (nil) DAN tiap mutasi. Matikan dengan SAAPTradeConfig.ClaimIndex=false.
 
 	Pasangannya saap_trade_main.lua. Keduanya WAJIB di server yang sama.
 ]]
@@ -36,7 +40,8 @@ local function hidup() return S.jalan and GEN == _G.__SAAP_TB2_GEN end
 _G.__SAAP_TB2_STOP = function() S.jalan = false end
 getgenv().SAAPTradeBotStop = _G.__SAAP_TB2_STOP
 getgenv().SAAPTradeBotInfo = function()
-	return { jalan = S.jalan, fase = S.fase, tolak = S.tolak, diterima = S.diterima }
+	return { jalan = S.jalan, fase = S.fase, tolak = S.tolak, diterima = S.diterima,
+		indexDiklaim = S.indexDiklaim or 0 }
 end
 
 local function log(...) if LOG then print("[TRADE-BOT2]", ...) end end
@@ -73,6 +78,74 @@ end
 
 local function dariMain(x)
 	return x and string.lower(tostring(x.Name or x)) == string.lower(MAIN)
+end
+
+----------------------------------------------------------------------
+-- Claim Index (INLINE — menyatu, bukan script terpisah)
+----------------------------------------------------------------------
+
+local CLAIM_INDEX = opt("ClaimIndex", true) ~= false
+local CLAIM_JEDA = tonumber(opt("ClaimJeda", 0.35)) or 0.35
+-- Pengaman putaran: tiap mutasi dipanggil sampai NothingToClaim; batas ini
+-- menjaga dari loop tak berujung kalau server terus balas angka > 0.
+local CLAIM_MAKS_PUTARAN = tonumber(opt("ClaimMaksPutaran", 40)) or 40
+
+local ClaimReward, MutOrder
+do
+	-- Path persis seperti saap_claim_index.lua yang sudah terukur di akun bot.
+	local okR, Remotes = pcall(require, RS.Shared.Modules.Remotes)
+	if okR and type(Remotes) == "table" and type(Remotes.Get) == "function" then
+		ClaimReward = Remotes.Get("Index", "ClaimReward")
+	end
+	local okM, MC = pcall(require, RS.Shared.Configs.MutationConfig)
+	if okM and type(MC) == "table" and type(MC.Order) == "table" then
+		MutOrder = MC.Order
+	end
+end
+
+-- Satu "drain": ClaimReward(nil, nil, mutasi) berulang sampai server berhenti
+-- memberi (success ~= true atau jumlah 0). mutasi=nil = entri polos.
+-- Balasan: (success, reason, jumlah, hadiah).
+local function drain(mutasi)
+	local total, cash, speed, boost = 0, 0, 0, 0
+	for _ = 1, CLAIM_MAKS_PUTARAN do
+		if not hidup() then break end
+		local ok, success, _reason, jumlah, hadiah = pcall(function()
+			return ClaimReward:Invoke(nil, nil, mutasi)
+		end)
+		if not ok or success ~= true then break end
+		local n = tonumber(jumlah) or 0
+		if n <= 0 then break end
+		total = total + n
+		if type(hadiah) == "table" then
+			cash = cash + (tonumber(hadiah.Cash) or 0)
+			speed = speed + (tonumber(hadiah.Speed) or 0)
+			boost = boost + (tonumber(hadiah.Boost) or 0)
+		end
+		task.wait(CLAIM_JEDA)
+	end
+	return total, cash, speed, boost
+end
+
+-- Claim semua: entri polos (nil) DULU, lalu tiap mutasi. Sekali nil cuma
+-- menyambar mutasi terpilih di UI (terukur: nil beri 4 entri lalu
+-- NothingToClaim padahal 12 tersisa), jadi "all" wajib keliling semua mutasi.
+local function claimIndexAll()
+	if not CLAIM_INDEX or not ClaimReward then return end
+	local total, cash, speed, boost = drain(nil)
+	if type(MutOrder) == "table" then
+		for _, mutasi in ipairs(MutOrder) do
+			if not hidup() then break end
+			local t, c, s, b = drain(mutasi)
+			total, cash, speed, boost = total + t, cash + c, speed + s, boost + b
+			task.wait(CLAIM_JEDA)
+		end
+	end
+	S.indexDiklaim = (S.indexDiklaim or 0) + total
+	if total > 0 then
+		log(string.format("claim index: +%d entri | cash +%s speed +%s boost +%s (total %d)",
+			total, tostring(cash), tostring(speed), tostring(boost), S.indexDiklaim))
+	end
 end
 
 ----------------------------------------------------------------------
@@ -137,6 +210,10 @@ end
 task.spawn(function()
 	log("gen " .. GEN .. " mulai. main=" .. MAIN)
 
+	-- Tebus Index yang mungkin sudah bisa diklaim dari unit yang sudah dimiliki.
+	claimIndexAll()
+	local lastClaim = S.diterima
+
 	while hidup() do
 		if S.tolak >= MAKS_TOLAK then
 			S.fase = "BERHENTI: " .. S.tolak .. " penolakan beruntun"
@@ -150,6 +227,11 @@ task.spawn(function()
 			tanganiState()
 			task.wait(0.4)
 		else
+			-- Unit baru saja masuk lewat trade -> entri Index baru terbuka, tebus.
+			if S.diterima > lastClaim then
+				lastClaim = S.diterima
+				claimIndexAll()
+			end
 			-- Terima permintaan dari main.
 			local terlayani = false
 			for uid, req in pairs(antrean) do
