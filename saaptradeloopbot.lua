@@ -1,14 +1,14 @@
 --[[
-	Trade bolak-balik — SISI BOT (penerima) — Steal an Anime Pack.
+	Trade loop (tutorial) — SISI BOT (penerima) — Steal an Anime Pack.
 
-	Alur:
-	  1. Terima 5 unit dari main.
-	  2. Jalankan claim all index (menebus hadiah dari entri yang baru terbuka).
-	  3. Kirim 2 unit index (Hiei + The Batman Who Laughs) balik ke main.
+	Disederhanakan 2026-12-12: dulu terima 5 unit -> claim all index -> kirim 2
+	index balik ke main. Sekarang cuma:
+	  Terima trade dari main. Titik. Tidak claim index, tidak balikin apa pun.
 
-	Index Unlocked di-set begitu sebuah unit PERNAH dimiliki, dan bertahan walau
-	unitnya dikirim balik -- itu inti triknya: bot menyimpan unlock + hadiahnya,
-	main menyimpan unitnya.
+	Bot = penerima pasif: selama jalan ia melayani SETIAP Request dari main
+	(Ready + Accept), menerima 3 unit, lalu siap lagi. Tutorial cukup satu trade;
+	menerima lebih dari sekali tidak masalah. Dihentikan manual (atau oleh user
+	saat main sudah keliling semua bot).
 
 	Pasangannya saap_trade_main.lua. Keduanya WAJIB di server yang sama.
 ]]
@@ -24,30 +24,19 @@ local function opt(k, d)
 end
 
 local MAIN = tostring(opt("Main", "")) -- username akun main, WAJIB diisi
-local INDEX = opt("IndexKeys", { "Hiei (Darkness Flame)", "The Batman Who Laughs" })
--- Mutasi unit index yang dibalikin -- WAJIB sama dengan yang dikirim main,
--- supaya yang kembali adalah unit Demonic yang baru diterima, bukan HIEL polos
--- nyasar milik bot. "" / false = tidak dibatasi mutasi.
-local MUTASI = opt("IndexMutation", "Demonic")
-if MUTASI == false then MUTASI = "" end
-MUTASI = tostring(MUTASI)
 local LOG = opt("Log", true) ~= false
 local MAKS_TOLAK = tonumber(opt("MaksTolak", 5)) or 5
-
-local INDEX_SET = {}
-for _, k in ipairs(INDEX) do INDEX_SET[k] = true end
 
 _G.__SAAP_TB2_GEN = (_G.__SAAP_TB2_GEN or 0) + 1
 local GEN = _G.__SAAP_TB2_GEN
 if _G.__SAAP_TB2_STOP then pcall(_G.__SAAP_TB2_STOP) end
 
-local S = { jalan = true, fase = "boot", tolak = 0, diterima = 0, diklaim = 0, dibalikin = 0 }
+local S = { jalan = true, fase = "boot", tolak = 0, diterima = 0 }
 local function hidup() return S.jalan and GEN == _G.__SAAP_TB2_GEN end
 _G.__SAAP_TB2_STOP = function() S.jalan = false end
 getgenv().SAAPTradeBotStop = _G.__SAAP_TB2_STOP
 getgenv().SAAPTradeBotInfo = function()
-	return { jalan = S.jalan, fase = S.fase, tolak = S.tolak,
-		diterima = S.diterima, diklaim = S.diklaim, dibalikin = S.dibalikin }
+	return { jalan = S.jalan, fase = S.fase, tolak = S.tolak, diterima = S.diterima }
 end
 
 local function log(...) if LOG then print("[TRADE-BOT2]", ...) end end
@@ -58,25 +47,11 @@ if MAIN == "" then
 end
 
 ----------------------------------------------------------------------
--- Remote & data
+-- Remote
 ----------------------------------------------------------------------
 
 local Trade = RS:WaitForChild("Remotes"):WaitForChild("Trade")
 local plr = Players.LocalPlayer
-
-local PlayerData
-do
-	local pd = plr.PlayerScripts:FindFirstChild("PlayerData", true) or RS:FindFirstChild("PlayerData", true)
-	if pd then PlayerData = select(2, pcall(require, pd)) end
-end
-local function data(k)
-	if type(PlayerData) ~= "table" or type(PlayerData.Get) ~= "function" then return nil end
-	local ok, v = pcall(PlayerData.Get, k)
-	if ok then return v end
-	return nil
-end
-
-local Remotes = select(2, pcall(require, RS.Shared.Modules.Remotes))
 
 local function panggil(nama, arg)
 	local r = Trade:FindFirstChild(nama)
@@ -96,124 +71,18 @@ local function panggil(nama, arg)
 	return false, "balasan tak dikenal"
 end
 
-----------------------------------------------------------------------
--- Claim index: diulang nil + tiap mutasi, karena Claim All cuma mengklaim
--- mutasi yang terpilih. NothingToClaim adalah akhir wajar, bukan galat.
-----------------------------------------------------------------------
-
-local function claimIndex()
-	if type(Remotes) ~= "table" or type(Remotes.Get) ~= "function" then return 0 end
-	local Claim = Remotes.Get("Index", "ClaimReward")
-	local GetState = Remotes.Get("Index", "GetState")
-	if not Claim then return 0 end
-
-	local mutasi = {}
-	local okM, MC = pcall(require, RS.Shared.Configs.MutationConfig)
-	if okM and type(MC) == "table" and type(MC.Order) == "table" then
-		for _, m in ipairs(MC.Order) do mutasi[#mutasi + 1] = m end
-	end
-
-	local total = 0
-	local function kuras(m)
-		for _ = 1, 40 do
-			local ok, sukses, _, jumlah = pcall(function()
-				return Claim:Invoke(nil, nil, m)
-			end)
-			if not ok or sukses ~= true then return end
-			local n = tonumber(jumlah) or 0
-			if n <= 0 then return end
-			total = total + n
-			task.wait(0.35)
-		end
-	end
-
-	-- Jeda settle + beberapa percobaan: trade BARU tutup, server kadang belum
-	-- mendaftarkan unit yang diterima, jadi tembakan pertama bisa nihil.
-	task.wait(1.5)
-	local nihil = 0
-	for _ = 1, 4 do
-		local sebelum = total
-		kuras(nil)
-		for _, m in ipairs(mutasi) do kuras(m); task.wait(0.15) end
-		if total == sebelum then nihil = nihil + 1 else nihil = 0 end
-		if nihil >= 2 then break end
-		task.wait(1.5)
-	end
-	return total
+local function dariMain(x)
+	return x and string.lower(tostring(x.Name or x)) == string.lower(MAIN)
 end
 
 ----------------------------------------------------------------------
--- Inventory: cari 2 unit index yang akan dibalikin
+-- Mesin keadaan: penerima pasif
 ----------------------------------------------------------------------
-
-local function backpackUnits()
-	local inv = data("Inventory")
-	local bp = inv and inv.Packs and inv.Packs.Backpack
-	local list = {}
-	if type(bp) == "table" then
-		for _, u in pairs(bp) do
-			if type(u) == "table" and type(u.Id) == "string" and u.Kind == "Character" then
-				list[#list + 1] = u
-			end
-		end
-	end
-	return list
-end
-
--- Unit index sah: nama cocok DAN (kalau diisi) mutasi cocok. Field .Mutation
--- string key ("Demonic"); unit polos nil. Bandingkan tanpa peduli huruf.
-local function unitIndexSah(u)
-	if not INDEX_SET[u.CharacterName] then return false end
-	if MUTASI == "" then return true end
-	return string.lower(tostring(u.Mutation or "")) == string.lower(MUTASI)
-end
-
--- Satu Id per key index. Kalau bot punya lebih dari satu (mis. dari siklus
--- lama), pilih yang PALING BARU diklaim -- itu yang baru saja diterima.
-local function idIndexDibalikin()
-	local terbaik = {}
-	for _, u in ipairs(backpackUnits()) do
-		if unitIndexSah(u) then
-			local lama = terbaik[u.CharacterName]
-			if not lama or (tonumber(u.ClaimedAt) or 0) > (tonumber(lama.ClaimedAt) or 0) then
-				terbaik[u.CharacterName] = u
-			end
-		end
-	end
-	local ids, nama = {}, {}
-	for k in pairs(INDEX_SET) do
-		if terbaik[k] then
-			ids[#ids + 1] = terbaik[k].Id
-			nama[#nama + 1] = k
-		end
-	end
-	return ids, nama
-end
-
-local function cariMain()
-	for _, p in ipairs(Players:GetPlayers()) do
-		if string.lower(p.Name) == string.lower(MAIN) then return p end
-	end
-	return nil
-end
-
-----------------------------------------------------------------------
--- Mesin keadaan
-----------------------------------------------------------------------
-
--- TERIMA 5 unit -> KLAIM index -> KIRIM 2 index balik -> SELESAI.
-local FASE_TERIMA, FASE_KLAIM, FASE_KIRIM, FASE_SELESAI = 1, 2, 3, 4
-local fase = FASE_TERIMA
 
 local inTrade = false
 local st = nil
 local antrean = {}
-local balikIds = nil
-local sudahOffer, lastReady, lastAccept = false, nil, nil
-
-local function dariMain(x)
-	return x and string.lower(tostring(x.Name or x)) == string.lower(MAIN)
-end
+local lastReady, lastAccept = nil, nil
 
 Trade.Incoming.OnClientEvent:Connect(function(req)
 	if type(req) ~= "table" or type(req.UserId) ~= "number" then return end
@@ -233,16 +102,9 @@ end)
 Trade.Closed.OnClientEvent:Connect(function()
 	inTrade = false
 	st = nil
-	sudahOffer, lastReady, lastAccept = false, nil, nil
-	if fase == FASE_TERIMA then
-		S.diterima = S.diterima + 1
-		fase = FASE_KLAIM
-		log("terima selesai, lanjut klaim index")
-	elseif fase == FASE_KIRIM then
-		S.dibalikin = S.dibalikin + 1
-		fase = FASE_SELESAI
-		log("kirim balik selesai")
-	end
+	lastReady, lastAccept = nil, nil
+	S.diterima = S.diterima + 1
+	log("terima trade selesai (total " .. S.diterima .. ")")
 end)
 
 local function cocokLawan(state)
@@ -256,35 +118,15 @@ local function tanganiState()
 	local them = state.Them or {}
 	local phase = state.Phase
 
-	if fase == FASE_TERIMA then
-		-- Penerima: Ready saat main sudah menaruh unit, lalu Accept.
-		if phase == "Offer" and #(them.Items or {}) > 0 and not you.Ready and state.Id ~= lastReady then
-			lastReady = state.Id
-			task.wait(0.3)
-			panggil("Ready", true)
-		elseif phase == "Confirm" and not you.Accepted and state.Id ~= lastAccept then
-			lastAccept = state.Id
-			task.wait(0.3)
-			panggil("Accept")
-		end
-	elseif fase == FASE_KIRIM then
-		-- Pengirim: taruh 2 index, Ready, Accept.
-		if phase == "Offer" then
-			if not sudahOffer and #(you.Items or {}) == 0 then
-				local ok = panggil("Offer", balikIds)
-				if ok then sudahOffer = true log("offer balik", #balikIds, "index") end
-			end
-			local n = #(you.Items or {})
-			if n > 0 and n >= #balikIds and not you.Ready and state.Id ~= lastReady then
-				lastReady = state.Id
-				task.wait(0.3)
-				panggil("Ready", true)
-			end
-		elseif phase == "Confirm" and not you.Accepted and state.Id ~= lastAccept then
-			lastAccept = state.Id
-			task.wait(0.3)
-			panggil("Accept")
-		end
+	-- Penerima: Ready saat main sudah menaruh unit, lalu Accept di Confirm.
+	if phase == "Offer" and #(them.Items or {}) > 0 and not you.Ready and state.Id ~= lastReady then
+		lastReady = state.Id
+		task.wait(0.3)
+		panggil("Ready", true)
+	elseif phase == "Confirm" and not you.Accepted and state.Id ~= lastAccept then
+		lastAccept = state.Id
+		task.wait(0.3)
+		panggil("Accept")
 	end
 end
 
@@ -295,7 +137,7 @@ end
 task.spawn(function()
 	log("gen " .. GEN .. " mulai. main=" .. MAIN)
 
-	while hidup() and fase ~= FASE_SELESAI do
+	while hidup() do
 		if S.tolak >= MAKS_TOLAK then
 			S.fase = "BERHENTI: " .. S.tolak .. " penolakan beruntun"
 			log(S.fase)
@@ -303,29 +145,11 @@ task.spawn(function()
 			return
 		end
 
-		if fase == FASE_KLAIM then
-			S.fase = "klaim index"
-			local n = claimIndex()
-			S.diklaim = n
-			log("index diklaim:", n, "entri")
-
-			local ids, nama = idIndexDibalikin()
-			if #ids == 0 then
-				S.fase = "BERHENTI: unit index tidak ada untuk dibalikin"
-				log(S.fase)
-				S.jalan = false
-				return
-			end
-			balikIds = ids
-			log("akan balikin:", table.concat(nama, ", "))
-			fase = FASE_KIRIM
-
-		elseif inTrade and st then
-			S.fase = "trade fase=" .. fase .. " phase=" .. tostring(st.Phase)
+		if inTrade and st then
+			S.fase = "trade phase=" .. tostring(st.Phase)
 			tanganiState()
 			task.wait(0.4)
-
-		elseif fase == FASE_TERIMA then
+		else
 			-- Terima permintaan dari main.
 			local terlayani = false
 			for uid, req in pairs(antrean) do
@@ -344,29 +168,10 @@ task.spawn(function()
 			end
 			if not terlayani then S.fase = "menunggu request main" end
 			task.wait(0.5)
-
-		elseif fase == FASE_KIRIM then
-			-- Mulai trade balik ke main.
-			local main = cariMain()
-			if not main then
-				S.fase = "menunggu main di server"
-				task.wait(2)
-			elseif plr:GetAttribute("TradeUnlocked") ~= true then
-				S.fase = "TradeUnlocked belum aktif di bot"
-				task.wait(2)
-			else
-				S.fase = "request balik ke main"
-				local ok = panggil("Request", main.UserId)
-				if ok then log("request balik terkirim") end
-				for _ = 1, 20 do
-					task.wait(1)
-					if inTrade then break end
-				end
-			end
 		end
 	end
 
-	S.fase = "SELESAI: terima=" .. S.diterima .. " klaim=" .. S.diklaim .. " balik=" .. S.dibalikin
+	S.fase = "berhenti. diterima=" .. S.diterima
 	log(S.fase)
 	S.jalan = false
 end)
