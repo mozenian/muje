@@ -8,6 +8,11 @@ local TradeRemotes = ReplicatedStorage.Remotes.Trade
 local TARGET_USERNAME = "keekeekitty6"
 local AUTO_READY_ACCEPT = true
 
+-- Sesudah SEMUA item target terkirim, keluar instan ke lobby (balik home).
+-- Default ON (diminta). Matikan: getgenv().AutoTradeConfig={KeluarSetelahSelesai=false}
+local CFG = (type(getgenv().AutoTradeConfig) == "table") and getgenv().AutoTradeConfig or {}
+local KELUAR_SELESAI = CFG.KeluarSetelahSelesai ~= false
+
 local TARGET_ITEMS = {
 	Essence = true,
 	GoldenSeal = true,
@@ -133,5 +138,21 @@ if TARGET_USERNAME ~= "" then
 			end
 		end
 		print("[AutoTrade] All target items sent!")
+
+		if KELUAR_SELESAI then
+			-- Jangan shutdown saat trade terakhir masih jalan (fase Accept) ->
+			-- batch terakhir bisa batal. Tunggu Closed dulu (maks ~5 dtk), beri
+			-- jeda singkat agar server benar-benar commit, baru keluar.
+			for _ = 1, 10 do
+				if not inTrade then break end
+				task.wait(0.5)
+			end
+			task.wait(1)
+			print("[AutoTrade] Selesai -> keluar ke lobby (instan)...")
+			-- game:Shutdown() memutus koneksi TANPA dialog (balik home seketika).
+			-- Kick fallback kalau executor tak mengizinkan Shutdown dari client.
+			pcall(function() game:Shutdown() end)
+			pcall(function() LocalPlayer:Kick("[AutoTrade] Selesai") end)
+		end
 	end)
 end
