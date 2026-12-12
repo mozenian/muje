@@ -1,19 +1,19 @@
 --[[
-	Trade bolak-balik — SISI MAIN (pemberi) — Steal an Anime Pack.
+	Trade loop (tutorial) — SISI MAIN (pemberi) — Steal an Anime Pack.
 
-	Per bot, satu siklus:
-	  1. Kirim 5 unit: 2 index (Hiei + The Batman Who Laughs) + 3 non-index
-	     bernilai terendah.
-	  2. Tunggu trade kirim selesai.
-	  3. TERIMA 2 unit index itu balik.
-	Lalu lanjut ke bot berikutnya.
+	Disederhanakan 2026-12-12: dulu kirim 5 unit (2 index Demonic + 3 fodder)
+	lalu MENUNGGU 2 index itu dibalikin. Sekarang:
+	  Per bot, satu siklus = kirim 3 unit lalu SELESAI. Tidak ada index, tidak
+	  ada trade balikan. Tujuannya cuma menuntaskan satu trade (langkah tutorial)
+	  di tiap bot footlessbird.
 
-	Bot dicocokkan lewat PREFIX nama (default "footlessbird"), bukan nama persis,
-	karena ada banyak dengan akhiran device acak (footlessbirdoasi477, dst).
-	Main keliling tiap bot footlessbird* di server, satu siklus masing-masing,
-	sampai dihentikan. Nama unit index dibaca sebagai CONFIG KEY, bukan ejaan
-	layar: backpack menyimpan "Hiei (Darkness Flame)" (bukan "Hiel") dan
-	"The Batman Who Laughs" (bukan "Batmann").
+	Unit yang dikirim = 3 TERMURAH (bobot terkecil). Sengaja termurah, BUKAN RNG:
+	trade ini satu-arah (unit tak kembali), jadi jangan sampai sengaja memberi
+	unit mahal. "random" di sini artinya "sembarang yang murah".
+
+	Bot dicocokkan lewat PREFIX nama (default "footlessbird"): banyak bot
+	berakhiran device acak (footlessbirdoasi477, dst). Main keliling tiap bot,
+	satu siklus masing-masing, sampai dihentikan.
 
 	Pasangannya saap_trade_bot.lua. Keduanya WAJIB di server yang sama.
 ]]
@@ -30,12 +30,7 @@ end
 
 -- Prefix nama bot. "Bot" lama (nama persis) tetap didukung demi kompatibel.
 local PREFIX = string.lower(tostring(opt("BotPrefix", opt("Bot", "footlessbird"))))
-local INDEX = opt("IndexKeys", { "Hiei (Darkness Flame)", "The Batman Who Laughs" })
--- Mutasi WAJIB untuk unit index yang dikirim. "" / false = tidak dibatasi mutasi.
-local MUTASI = opt("IndexMutation", "Demonic")
-if MUTASI == false then MUTASI = "" end
-MUTASI = tostring(MUTASI)
-local JUMLAH_RANDOM = tonumber(opt("RandomCount", 3)) or 3
+local JUMLAH_KIRIM = tonumber(opt("RandomCount", 3)) or 3
 local LOG = opt("Log", true) ~= false
 local MAKS_TOLAK = tonumber(opt("MaksTolak", 5)) or 5
 -- Berhenti sesudah sekian bot (0 = tanpa batas, keliling sampai di-stop).
@@ -45,29 +40,17 @@ local MAKS_BOT = tonumber(opt("MaksBot", 0)) or 0
 -- "bingung mau trade mana dulu" saat banyak bot di server.
 local MAKS_REQUEST = tonumber(opt("MaksRequest", 3)) or 3
 
-local INDEX_SET = {}
-for _, k in ipairs(INDEX) do INDEX_SET[k] = true end
-
--- Unit index yang sah: nama cocok DAN (kalau MUTASI diisi) mutasinya cocok.
--- Field unit adalah .Mutation (string key, mis. "Demonic"); unit polos nil.
--- Bandingkan tanpa peduli huruf besar/kecil.
-local function unitIndexSah(u)
-	if not INDEX_SET[u.CharacterName] then return false end
-	if MUTASI == "" then return true end
-	return string.lower(tostring(u.Mutation or "")) == string.lower(MUTASI)
-end
-
 _G.__SAAP_TM_GEN = (_G.__SAAP_TM_GEN or 0) + 1
 local GEN = _G.__SAAP_TM_GEN
 if _G.__SAAP_TM_STOP then pcall(_G.__SAAP_TM_STOP) end
 
-local S = { jalan = true, fase = "boot", tolak = 0, dikirim = 0, diterima = 0, botSelesai = 0 }
+local S = { jalan = true, fase = "boot", tolak = 0, dikirim = 0, botSelesai = 0 }
 local function hidup() return S.jalan and GEN == _G.__SAAP_TM_GEN end
 _G.__SAAP_TM_STOP = function() S.jalan = false end
 getgenv().SAAPTradeMainStop = _G.__SAAP_TM_STOP
 getgenv().SAAPTradeMainInfo = function()
 	return { jalan = S.jalan, fase = S.fase, tolak = S.tolak,
-		dikirim = S.dikirim, diterima = S.diterima, botSelesai = S.botSelesai }
+		dikirim = S.dikirim, botSelesai = S.botSelesai }
 end
 
 local function log(...) if LOG then print("[TRADE-MAIN]", ...) end end
@@ -132,45 +115,18 @@ local function backpackUnits()
 	return list
 end
 
--- Dibaca ULANG tiap siklus: unit index yang sama (dan Id-nya) bisa berubah
--- sesudah bolak-balik trade, dan unit random habis dipakai siklus sebelumnya.
+-- Dibaca ULANG tiap siklus: unit termurah siklus lalu sudah terpakai. Ambil
+-- JUMLAH_KIRIM unit dengan bobot terkecil.
 local function pilihKirim()
 	local semua = backpackUnits()
-	local ketemu, nonIndex = {}, {}
-	for _, u in ipairs(semua) do
-		if unitIndexSah(u) then
-			-- kalau ada duplikat, pakai yang ClaimedAt tertinggi
-			local lama = ketemu[u.CharacterName]
-			if not lama or (tonumber(u.ClaimedAt) or 0) > (tonumber(lama.ClaimedAt) or 0) then
-				ketemu[u.CharacterName] = u
-			end
-		elseif not INDEX_SET[u.CharacterName] then
-			-- Unit index dengan mutasi SALAH tidak boleh jadi fodder random.
-			nonIndex[#nonIndex + 1] = u
-		end
-	end
-
-	local kurang = {}
-	for k in pairs(INDEX_SET) do
-		if not ketemu[k] then kurang[#kurang + 1] = k end
-	end
-	if #kurang > 0 then
-		local label = (MUTASI ~= "" and (MUTASI .. " ") or "") .. "index"
-		return nil, "unit " .. label .. " tidak ada di backpack: " .. table.concat(kurang, ", ")
-	end
-
-	table.sort(nonIndex, function(a, b)
+	if #semua == 0 then return nil, "backpack kosong, tak ada unit untuk dikirim" end
+	table.sort(semua, function(a, b)
 		return (tonumber(a.Weight) or 0) < (tonumber(b.Weight) or 0)
 	end)
-
 	local ids, nama = {}, {}
-	for k in pairs(INDEX_SET) do
-		ids[#ids + 1] = ketemu[k].Id
-		nama[#nama + 1] = k
-	end
-	for i = 1, math.min(JUMLAH_RANDOM, #nonIndex) do
-		ids[#ids + 1] = nonIndex[i].Id
-		nama[#nama + 1] = nonIndex[i].CharacterName
+	for i = 1, math.min(JUMLAH_KIRIM, #semua) do
+		ids[#ids + 1] = semua[i].Id
+		nama[#nama + 1] = semua[i].CharacterName
 	end
 	return ids, nama
 end
@@ -195,49 +151,35 @@ local function botBerikutnya(done, cooldown)
 end
 
 ----------------------------------------------------------------------
--- Mesin keadaan per-siklus
+-- Mesin keadaan per-siklus (SATU fase: kirim lalu selesai)
 ----------------------------------------------------------------------
-
-local FASE_KIRIM, FASE_TERIMA = 1, 2
 
 local inTrade = false
 local st = nil
-local antrean = {}
 local curUid = nil -- UserId bot siklus ini; semua event digerbang ini
 local kirimIds = nil
-local fase = FASE_KIRIM
 local siklusSelesai = false
-local sudahOffer, lastReady, lastAccept = false, nil, nil
-
--- Hanya layani bot siklus ini. curUid mencegah bot lain ikut campur saat satu
--- siklus sedang berjalan.
-Trade.Incoming.OnClientEvent:Connect(function(req)
-	if type(req) ~= "table" or type(req.UserId) ~= "number" then return end
-	if req.Gone then antrean[req.UserId] = nil return end
-	if curUid and req.UserId ~= curUid then return end
-	if not isBot(req.Name) then return end
-	antrean[req.UserId] = { UserId = req.UserId, Name = req.Name, exp = os.clock() + 18 }
-end)
+local sudahOffer, lastReady, lastAccept, sudahAccept = false, nil, nil, false
 
 Trade.State.OnClientEvent:Connect(function(state)
 	if type(state) ~= "table" then return end
 	inTrade = true
 	st = state
-	table.clear(antrean)
 end)
 
 Trade.Closed.OnClientEvent:Connect(function()
 	inTrade = false
 	st = nil
 	sudahOffer, lastReady, lastAccept = false, nil, nil
-	if fase == FASE_KIRIM then
+	-- Hanya hitung sukses kalau kita SUDAH Accept. Trade yang batal sebelum
+	-- accept (bot belum siap) tidak dianggap selesai -- biar outer loop
+	-- cooldown + coba lagi, bukan menandai bot beres padahal belum dapat unit.
+	if sudahAccept then
 		S.dikirim = S.dikirim + 1
-		fase = FASE_TERIMA
-		log("trade kirim selesai, menunggu index balik")
-	elseif fase == FASE_TERIMA then
-		S.diterima = S.diterima + 1
 		siklusSelesai = true
-		log("index diterima balik, siklus selesai")
+		log("kirim 3 unit selesai, siklus bot selesai")
+	else
+		log("trade batal sebelum accept")
 	end
 end)
 
@@ -252,37 +194,24 @@ local function tanganiState()
 	local state = st
 	if not lawanCocok(state) then return end
 	local you = state.You or {}
-	local them = state.Them or {}
 	local phase = state.Phase
 
-	if fase == FASE_KIRIM then
-		if phase == "Offer" then
-			if not sudahOffer and #(you.Items or {}) == 0 then
-				local ok, kenapa = panggil("Offer", kirimIds)
-				if ok then sudahOffer = true log("offer", #kirimIds, "unit")
-				else log("offer gagal:", tostring(kenapa)) end
-			end
-			local n = #(you.Items or {})
-			if n > 0 and n >= #kirimIds and not you.Ready and state.Id ~= lastReady then
-				lastReady = state.Id
-				task.wait(0.3)
-				panggil("Ready", true)
-			end
-		elseif phase == "Confirm" and not you.Accepted and state.Id ~= lastAccept then
-			lastAccept = state.Id
-			task.wait(0.3)
-			panggil("Accept")
+	if phase == "Offer" then
+		if not sudahOffer and #(you.Items or {}) == 0 then
+			local ok, kenapa = panggil("Offer", kirimIds)
+			if ok then sudahOffer = true log("offer", #kirimIds, "unit")
+			else log("offer gagal:", tostring(kenapa)) end
 		end
-	elseif fase == FASE_TERIMA then
-		if phase == "Offer" and #(them.Items or {}) > 0 and not you.Ready and state.Id ~= lastReady then
+		local n = #(you.Items or {})
+		if n > 0 and n >= #kirimIds and not you.Ready and state.Id ~= lastReady then
 			lastReady = state.Id
 			task.wait(0.3)
 			panggil("Ready", true)
-		elseif phase == "Confirm" and not you.Accepted and state.Id ~= lastAccept then
-			lastAccept = state.Id
-			task.wait(0.3)
-			panggil("Accept")
 		end
+	elseif phase == "Confirm" and not you.Accepted and state.Id ~= lastAccept then
+		lastAccept = state.Id
+		task.wait(0.3)
+		if panggil("Accept") then sudahAccept = true end
 	end
 end
 
@@ -291,33 +220,30 @@ end
 ----------------------------------------------------------------------
 
 local function satuSiklus(bot)
-	fase = FASE_KIRIM
 	siklusSelesai = false
-	sudahOffer, lastReady, lastAccept = false, nil, nil
+	sudahOffer, lastReady, lastAccept, sudahAccept = false, nil, nil, false
 	curUid = bot.UserId
 	local reqCoba = 0
 
-	kirimIds = (function()
-		local ids, info = pilihKirim()
-		if not ids then return nil, info end
-		log("ke " .. bot.Name .. " kirim:", table.concat(info, ", "))
-		return ids
-	end)()
-	if not kirimIds then return false, "pilih kirim gagal" end
+	local ids, info = pilihKirim()
+	if not ids then curUid = nil return false, info end
+	kirimIds = ids
+	log("ke " .. bot.Name .. " kirim:", table.concat(info, ", "))
 
 	while hidup() and not siklusSelesai do
-		if S.tolak >= MAKS_TOLAK then return false, S.tolak .. " penolakan beruntun" end
+		if S.tolak >= MAKS_TOLAK then curUid = nil return false, S.tolak .. " penolakan beruntun" end
 
-		-- Bot keluar server di tengah siklus: index bisa tertahan di dia.
+		-- Bot keluar server di tengah: batalkan siklus, coba bot lain.
 		if not Players:GetPlayerByUserId(curUid) and not inTrade then
+			curUid = nil
 			return false, "bot keluar server"
 		end
 
 		if inTrade and st then
-			S.fase = "bot " .. bot.Name .. " fase=" .. fase .. " phase=" .. tostring(st.Phase)
+			S.fase = "bot " .. bot.Name .. " phase=" .. tostring(st.Phase)
 			tanganiState()
 			task.wait(0.4)
-		elseif fase == FASE_KIRIM then
+		else
 			if plr:GetAttribute("TradeUnlocked") ~= true then
 				S.fase = "TradeUnlocked belum aktif di main"
 				task.wait(2)
@@ -327,6 +253,7 @@ local function satuSiklus(bot)
 				-- yang mencegah main macet di satu bot yang tak mau trade.
 				reqCoba = reqCoba + 1
 				if reqCoba > MAKS_REQUEST then
+					curUid = nil
 					return false, "tak merespons " .. MAKS_REQUEST .. "x, lanjut bot lain"
 				end
 				S.fase = "request ke " .. bot.Name .. " (" .. reqCoba .. "/" .. MAKS_REQUEST .. ")"
@@ -337,22 +264,6 @@ local function satuSiklus(bot)
 					if inTrade or not hidup() then break end
 				end
 			end
-		else
-			-- FASE_TERIMA: bot memulai trade balik, kita Respond.
-			local terlayani = false
-			for uid, req in pairs(antrean) do
-				if os.clock() > req.exp then
-					antrean[uid] = nil
-				else
-					S.fase = "respond index balik dari " .. tostring(req.Name)
-					local ok = panggil("Respond", { From = req.UserId, Accept = true })
-					if ok then antrean[uid] = nil log("terima index balik dari", req.Name) end
-					terlayani = true
-					break
-				end
-			end
-			if not terlayani then S.fase = "menunggu " .. bot.Name .. " kembalikan index" end
-			task.wait(0.6)
 		end
 	end
 
