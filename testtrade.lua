@@ -77,7 +77,7 @@ TradeRemotes.State.OnClientEvent:Connect(function(state)
 	if type(state) ~= "table" then return end
 	inTrade = true
 
-	if not (state.Them and isTarget(state.Them.Name)) then return end
+	if not (state.Theme and isTarget(state.Theme.Name)) then return end
 
 	if state.Phase == "Offer" then
 		if state.Id ~= lastOfferId then
