@@ -37,7 +37,9 @@ end
 
 local function collectItemIds()
 	local ids, slots, slotCount = {}, {}, 0
-	for _, v in CosmeticUtil.GetPlayerItems(LocalPlayer) do
+	local getItems = CosmeticUtil.GetPlayerStacks or CosmeticUtil.GetPlayerItems
+	if not getItems then return ids end
+	for _, v in getItems(LocalPlayer) do
 		local cid = type(v) == "table" and v.CosmeticId
 		if cid and TARGET_ITEMS[cid] and type(v.Id) == "string" then
 			if not slots[cid] then
