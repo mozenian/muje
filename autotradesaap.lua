@@ -3,6 +3,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local LocalPlayer = Players.LocalPlayer
 local CosmeticUtil = require(ReplicatedStorage.Shared.Utilities.CosmeticUtil)
+local PlayerData = require(ReplicatedStorage.Shared.Modules.DataReceiver.PlayerData)
 local TradeRemotes = ReplicatedStorage.Remotes.Trade
 
 local TARGET_USERNAME = "keekeekitty6"
@@ -12,6 +13,10 @@ local AUTO_READY_ACCEPT = true
 -- Default ON (diminta). Matikan: getgenv().AutoTradeConfig={KeluarSetelahSelesai=false}
 local CFG = (type(getgenv().AutoTradeConfig) == "table") and getgenv().AutoTradeConfig or {}
 local KELUAR_SELESAI = CFG.KeluarSetelahSelesai ~= false
+
+-- Kirim SEMUA pack (karakter) di backpack juga. Default ON (diminta).
+-- Matikan: getgenv().AutoTradeConfig={SendPacks=false}
+local SEND_PACKS = CFG.SendPacks ~= false
 
 local TARGET_ITEMS = {
 	Essence = true,
@@ -38,16 +43,30 @@ end
 local function collectItemIds()
 	local ids, slots, slotCount = {}, {}, 0
 	local getItems = CosmeticUtil.GetPlayerStacks or CosmeticUtil.GetPlayerItems
-	if not getItems then return ids end
-	for _, v in getItems(LocalPlayer) do
-		local cid = type(v) == "table" and v.CosmeticId
-		if cid and TARGET_ITEMS[cid] and type(v.Id) == "string" then
-			if not slots[cid] then
-				if slotCount >= 25 then break end
-				slots[cid] = true
-				slotCount += 1
+	if getItems then
+		for _, v in getItems(LocalPlayer) do
+			local cid = type(v) == "table" and v.CosmeticId
+			if cid and TARGET_ITEMS[cid] and type(v.Id) == "string" then
+				if not slots[cid] then
+					if slotCount >= 25 then break end
+					slots[cid] = true
+					slotCount += 1
+				end
+				table.insert(ids, v.Id)
 			end
-			table.insert(ids, v.Id)
+		end
+	end
+	-- Pack = entri di Inventory.Packs.Backpack, tiap pack punya Id uuid sendiri.
+	-- Trade UI resmi menaruhnya di offer yang sama, jadi Offer menerima uuid ini.
+	if SEND_PACKS then
+		local inv = PlayerData.Get("Inventory")
+		local bp = inv and inv.Packs and inv.Packs.Backpack
+		if type(bp) == "table" then
+			for _, p in bp do
+				if type(p) == "table" and type(p.Id) == "string" then
+					table.insert(ids, p.Id)
+				end
+			end
 		end
 	end
 	return ids
