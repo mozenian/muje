@@ -34,6 +34,7 @@ local TARGET_ITEMS = {
 	TimeSkip = true,
 	GradeSpell = true,
 	MutateMachine = true,
+	TraitReroll = true,
 }
 
 local function isTarget(name)
