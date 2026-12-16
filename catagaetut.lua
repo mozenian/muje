@@ -263,7 +263,7 @@ local function run()
         log("sudah lewat tutorial, lanjut.")
         return true
     end
-    log("mulai auto-tutorial. step =", step(), "| BatCooldown =", BAT_COOLDOWN)
+    log("mulai auto-tutorial (v2 AutoSwing). step =", step())
     local start = os.clock()
     while step() ~= nil do
         if os.clock() - start > TOTAL_TIMEOUT then
