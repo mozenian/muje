@@ -4,14 +4,19 @@
 --   Chop -> (pungut buah) -> Home -> Feed -> Take -> PlaceEgg -> Hatch -> PlacePet
 --   -> Upgrade -> Train -> selesai (TutorialStep = nil)
 --
--- Mekanisme terukur:
---   chop  : ayun kapak = EggGame.Remotes.BatSwing:FireServer() (TANPA arg); server
---           yang deteksi pohon dari posisi+hadap. Pohon tutorial: FruitTree tag,
---           atribut OnlyFor == UserId, State "Standing", butuh 3 hit.
+-- Mekanisme terukur (DIKOREKSI 2026-12-17 dari uji live, bukan tebakan):
+--   chop  : kapak di-tag EggGameAxe, BUKAN EggGameBat -> BatSwingClient TIDAK
+--           menangani kapak. Menembak Remotes.BatSwing langsung DITOLAK (terukur:
+--           5x BatSwing jarak 2 stud = HP tetap 3). Chop MURNI server-side lewat
+--           fitur auto-swing: set atribut LP "AutoSwing"=true + kapak dipegang +
+--           karakter DIAM menghadap pohon dalam ~5 stud -> server menebang ~1 dtk.
+--           KUNCI: karakter WAJIB berhenti jalan. MoveTo ke posisi pohon bikin
+--           karakter terus nabrak batang (status jalan) dan server tak pernah menebang.
+--           Pohon tutorial: tag FruitTree, atribut OnlyFor==UserId, State "Standing".
 --   pungut/feed/take/hatch/upgrade : ProximityPrompt (BuyPrompt/EggPrompt/HatchPrompt/
 --           UpgradePrompt) -> fireproximityprompt(prompt). Terbukti ada di executor.
 --   home/placeegg/placepet : cukup JALAN ke base (pen/incubator); server auto-maju.
---   train : ayun kapak di area base sampai TrainingLevel naik & step berubah.
+--   train : sama seperti chop -> diam + AutoSwing di pohon berdiri terdekat (BELUM diuji).
 --
 -- Gerak pakai PathfindingService + Humanoid:MoveTo (jalan normal) -- TANPA teleport/tween.
 
@@ -21,11 +26,6 @@ local CollectionService = game:GetService("CollectionService")
 local PathfindingService = game:GetService("PathfindingService")
 local LP = Players.LocalPlayer
 
-local EggGame = ReplicatedStorage:WaitForChild("EggGame")
-local Remotes = EggGame:WaitForChild("Remotes")
-local BatSwing = Remotes:WaitForChild("BatSwing")
-local Config = require(EggGame:WaitForChild("Config"))
-local BAT_COOLDOWN = (Config.Bat and Config.Bat.Cooldown) or 1
 
 local CFG = (type(getgenv) == "function" and type(getgenv().MozeAutoTutorialConfig) == "table")
     and getgenv().MozeAutoTutorialConfig or {}
@@ -105,14 +105,35 @@ local function equipAxe()
     end
 end
 
-local lastSwing = 0
-local function swing()
-    if os.clock() - lastSwing < BAT_COOLDOWN + 0.05 then return end
-    lastSwing = os.clock()
-    pcall(function() BatSwing:FireServer() end)
+-- Nyalakan/matikan auto-swing bawaan game. Server yang membaca atribut ini lalu
+-- menebang (terbukti: set true -> pohon tumbang ~1 dtk tanpa klik sama sekali).
+local function setAutoSwing(on)
+    LP:SetAttribute("AutoSwing", on and true or nil)
 end
 
--- ===== pohon tutorial =====
+-- Paksa karakter BERHENTI jalan lalu menghadap target (rotasi di tempat saja,
+-- posisi tak berubah). Diam = syarat wajib server mau menebang.
+local function faceAndHalt(targetPos)
+    local h, myHrp = hum(), hrp()
+    if not (h and myHrp) then return end
+    h:MoveTo(myHrp.Position)              -- batalkan tujuan jalan sebelumnya
+    h:Move(Vector3.new(0, 0, 0), false)   -- paksa MoveDirection = 0
+    if targetPos then
+        myHrp.CFrame = CFrame.lookAt(myHrp.Position, Vector3.new(targetPos.X, myHrp.Position.Y, targetPos.Z))
+    end
+end
+
+-- Titik berdiri ~dist stud dari batang, di sisi arah karakter sekarang. JANGAN
+-- berdiri di dalam batang -> karakter bakal terus nabrak = status jalan = gagal nebang.
+local function standpointNear(treePos, dist)
+    local myHrp = hrp()
+    local from = myHrp and myHrp.Position or treePos
+    local dir = Vector3.new(from.X - treePos.X, 0, from.Z - treePos.Z)
+    if dir.Magnitude < 0.5 then dir = Vector3.new(0, 0, 1) end
+    return Vector3.new(treePos.X, from.Y, treePos.Z) + dir.Unit * (dist or 5)
+end
+
+-- ===== pohon =====
 local function myTree()
     for _, t in ipairs(CollectionService:GetTagged("FruitTree")) do
         if t:GetAttribute("OnlyFor") == LP.UserId and t:GetAttribute("State") == "Standing" then
@@ -122,21 +143,53 @@ local function myTree()
     return nil
 end
 
+-- pohon berdiri terdekat (apa pun pemiliknya) -- dipakai step Train.
+local function nearestStandingTree()
+    local myHrp = hrp()
+    if not myHrp then return nil end
+    local best, bestD
+    for _, t in ipairs(CollectionService:GetTagged("FruitTree")) do
+        if t:IsA("Model") and t:GetAttribute("State") == "Standing" then
+            local d = (t:GetPivot().Position - myHrp.Position).Magnitude
+            if not bestD or d < bestD then best, bestD = t, d end
+        end
+    end
+    return best
+end
+
+-- Tebang satu pohon: dekati titik berdiri ~5 stud, BERHENTI, menghadap, lalu
+-- biarkan auto-swing bawaan game menebangnya. Pertahankan diam + AutoSwing.
+local function autoChop(tree, timeout)
+    if not tree then return false end
+    local tpos = tree:GetPivot().Position
+    equipAxe()
+    walkTo(standpointNear(tpos, 5), 2)   -- reach kecil: berhenti SEBELUM batang
+    faceAndHalt(tpos)
+    equipAxe()
+    setAutoSwing(true)
+    local t0 = os.clock()
+    while tree.Parent and tree:GetAttribute("State") == "Standing" and os.clock() - t0 < (timeout or 14) do
+        setAutoSwing(true)
+        local hp = hrp()
+        -- kalau terdorong menjauh, dekati lagi; kalau sudah dekat pastikan diam + hadap
+        if hp and (Vector3.new(hp.Position.X, 0, hp.Position.Z) - Vector3.new(tpos.X, 0, tpos.Z)).Magnitude > 7 then
+            walkTo(standpointNear(tpos, 5), 2)
+        end
+        faceAndHalt(tpos)
+        task.wait(0.5)
+    end
+    local felled = not (tree.Parent and tree:GetAttribute("State") == "Standing")
+    log("chop: pohon tumbang?", felled)
+    return felled
+end
+
 local function chopMyTree()
     local tree = myTree()
     if not tree then return false end
-    local pos = tree:GetPivot().Position
-    log("chop: jalan ke pohon", tostring(pos))
-    walkTo(pos, 8) -- mepet + otomatis menghadap (arah MoveTo = arah hadap)
-    equipAxe()
-    local t0 = os.clock()
-    while tree.Parent and tree:GetAttribute("State") == "Standing" and os.clock() - t0 < 16 do
-        local hp = hrp()
-        if hp and (hp.Position - pos).Magnitude > 9 then walkTo(pos, 8) end -- jaga jarak+hadap
-        swing()
-        task.wait(0.15)
-    end
-    log("chop: pohon tumbang?", not (tree.Parent and tree:GetAttribute("State") == "Standing"))
+    log("chop: pohon-ku id", tree:GetAttribute("TreeId"), "| jarak",
+        hrp() and math.floor((tree:GetPivot().Position - hrp().Position).Magnitude) or "?")
+    autoChop(tree, 16)
+    setAutoSwing(false)   -- matikan lagi biar tak menebang pohon lain di step berikut
     return true
 end
 
@@ -187,9 +240,14 @@ local function handle(s, base)
     if s == "Upgrade" and firePrompt("UpgradePrompt", nil, base, 45) then return end
 
     if s == "Train" then
-        if base then walkTo(base, 10) end
-        equipAxe()
-        for _ = 1, 6 do swing(); task.wait(BAT_COOLDOWN + 0.1) end -- latih di base, naikkan level
+        -- latih: tebang pohon berdiri terdekat pakai mekanik sama (diam + AutoSwing).
+        local t = nearestStandingTree()
+        if t then
+            autoChop(t, 10)
+        elseif base then
+            walkTo(base, 10)
+        end
+        setAutoSwing(false)
         return
     end
 
