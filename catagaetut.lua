@@ -13,10 +13,21 @@
 --           KUNCI: karakter WAJIB berhenti jalan. MoveTo ke posisi pohon bikin
 --           karakter terus nabrak batang (status jalan) dan server tak pernah menebang.
 --           Pohon tutorial: tag FruitTree, atribut OnlyFor==UserId, State "Standing".
---   pungut/feed/take/hatch/upgrade : ProximityPrompt (BuyPrompt/EggPrompt/HatchPrompt/
---           UpgradePrompt) -> fireproximityprompt(prompt). Terbukti ada di executor.
---   home/placeegg/placepet : cukup JALAN ke base (pen/incubator); server auto-maju.
---   train : sama seperti chop -> diam + AutoSwing di pohon berdiri terdekat (BELUM diuji).
+--   pungut/feed/take/hatch : ProximityPrompt (BuyPrompt/EggPrompt/HatchPrompt) ->
+--           fireproximityprompt(prompt). Terbukti ada di executor; Hatch sudah diuji live.
+--   travel ke base : JANGAN jalan jauh (bikin muter/nyangkut). Pencet tombol
+--           PlayerGui.Travel.Buttons.Base.Button via firesignal(Activated) -> teleport bawaan.
+--   upgrade : Remotes.TrainUpgrade:FireServer() TANPA argumen -> TrainingLevel 1->2,
+--           step->Train (TERBUKTI live 2026-12-17). Bukan prompt.
+--   train : latih di Plot-ku Base.Training.TrainingSpot -> diam + AutoSwing (bukan pohon).
+--           Gate BUKAN Force>=900 (di Force=3511 masih "Train"); perlu latihan AKTIF
+--           BERKELANJUTAN sampai tick training server melewatinya. Loop sampai step=nil.
+--           TERBUKTI SELESAI live (mozeacx2, Force 3511->19651 -> TutorialStep=nil).
+--   placeegg/placepet : TERBUKTI live 2026-12-17. Tak ada remote place/drop; penempatan
+--           = `tool:Activate()` (aktivasi Tool NATIVE, direplikasi server tanpa RemoteEvent --
+--           dari kode game PlayerScripts.EggTapClient). Server menaruh di pen asal pemain
+--           DEKAT pusat pen (gate Config.Tutorial.PenInside=14; 18 stud gagal, 6 stud sukses).
+--           Jadi: equip item -> jalan ke dalam ~7 stud pusat pen (part Plate) -> :Activate().
 --
 -- Gerak pakai PathfindingService + Humanoid:MoveTo (jalan normal) -- TANPA teleport/tween.
 
@@ -25,6 +36,10 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CollectionService = game:GetService("CollectionService")
 local PathfindingService = game:GetService("PathfindingService")
 local LP = Players.LocalPlayer
+
+-- Remote upgrade latihan (step Upgrade). TrainUpgrade:FireServer() tanpa argumen.
+local REMOTES = ReplicatedStorage:FindFirstChild("EggGame") and ReplicatedStorage.EggGame:FindFirstChild("Remotes")
+local TRAIN_UPGRADE = REMOTES and REMOTES:FindFirstChild("TrainUpgrade")
 
 
 local CFG = (type(getgenv) == "function" and type(getgenv().MozeAutoTutorialConfig) == "table")
@@ -42,19 +57,63 @@ local function hrp() local c = char() return c and c:FindFirstChild("HumanoidRoo
 local function step() return LP:GetAttribute("TutorialStep") end
 local function num(v) return (type(v) == "number" and v == v) and v or 0 end
 
--- base = titik tengah incubator milikku (pen). Fallback: cari model Pen milikku.
+-- OwnerUserId ada di PLOT (ancestor Plots.PlotN), BUKAN di model Incubator-nya.
+-- Telusuri ke atas sampai ketemu atribut OwnerUserId.
+local function plotOwnerOf(m)
+    local a = m
+    while a and a.Parent and a.Parent ~= workspace do
+        a = a.Parent
+        local o = a:GetAttribute("OwnerUserId")
+        if o ~= nil then return o end
+    end
+    return nil
+end
+
+-- base = titik tengah Incubator1..4 di plot milikku (di-cache, tak berubah).
+local baseCache
 local function baseAnchor()
+    if baseCache then return baseCache end
     local sum, n = Vector3.zero, 0
     for _, m in ipairs(workspace:GetDescendants()) do
-        if m:IsA("Model") and m.Name:match("Incubator") then
-            local owner = m:GetAttribute("OwnerUserId") or m:GetAttribute("Owner")
-            if owner == LP.UserId then
-                sum = sum + m:GetPivot().Position
-                n = n + 1
+        if m:IsA("Model") and m.Name:match("^Incubator%d") and plotOwnerOf(m) == LP.UserId then
+            sum = sum + m:GetPivot().Position
+            n = n + 1
+        end
+    end
+    if n > 0 then baseCache = sum / n return baseCache end
+    return nil
+end
+
+-- Slot incubator KOSONG milikku yang terdekat (posisi EggSlot kalau ada). Dipakai PlaceEgg.
+local function nearestEmptySlot()
+    local myHrp = hrp()
+    local bestM, bestPos, bestD
+    for _, m in ipairs(workspace:GetDescendants()) do
+        if m:IsA("Model") and m.Name:match("^Incubator%d") and plotOwnerOf(m) == LP.UserId then
+            if not m:FindFirstChild("Egg") then
+                local slot = m:FindFirstChild("EggSlot", true)
+                local spos = slot and (slot:IsA("Attachment") and slot.WorldPosition or (slot:IsA("BasePart") and slot.Position)) or m:GetPivot().Position
+                local d = myHrp and (spos - myHrp.Position).Magnitude or 0
+                if not bestD or d < bestD then bestM, bestPos, bestD = m, spos, d end
             end
         end
     end
-    if n > 0 then return sum / n end
+    return bestM, bestPos
+end
+
+-- Titik latih di plot milikku: Plots.PlotN.Base.Training.TrainingSpot (Part).
+-- Dipakai step Train -- latihan terjadi DI SINI, bukan di pohon.
+local trainCache
+local function trainingSpot()
+    if trainCache and trainCache.Parent then return trainCache.Position end
+    for _, p in ipairs(workspace.Plots:GetChildren()) do
+        if p:GetAttribute("OwnerUserId") == LP.UserId then
+            local base = p:FindFirstChild("Base")
+            local tr = base and base:FindFirstChild("Training")
+            local spot = tr and (tr:FindFirstChild("TrainingSpot") or tr:FindFirstChild("TrainingPad"))
+            if spot and spot:IsA("BasePart") then trainCache = spot return spot.Position end
+        end
+    end
     return nil
 end
 
@@ -111,6 +170,80 @@ local function setAutoSwing(on)
     LP:SetAttribute("AutoSwing", on and true or nil)
 end
 
+-- ===== tombol Base (travel ke base; TERBUKTI jalan: firesignal Activated -> teleport) =====
+-- Step di base (Home/Feed/PlaceEgg/Hatch/dll) butuh ADA di base. Jangan jalan jauh
+-- (bikin muter + nyangkut di gerbang) -- pencet tombol "Base" di UI = teleport bawaan game.
+local function baseButton()
+    local pg = LP:FindFirstChild("PlayerGui")
+    local n = pg and pg:FindFirstChild("Travel")
+    n = n and n:FindFirstChild("Buttons"); n = n and n:FindFirstChild("Base")
+    n = n and n:FindFirstChild("Button")
+    return (n and n:IsA("GuiButton")) and n or nil
+end
+
+local function pressBase()
+    local b = baseButton()
+    if not b then return false end
+    if type(firesignal) == "function" then
+        pcall(function() firesignal(b.MouseButton1Down) end)
+        task.wait(0.05)
+        pcall(function() firesignal(b.MouseButton1Up) end)
+        pcall(function() firesignal(b.Activated) end)   -- game dengar di Activated (1 koneksi)
+        return true
+    elseif type(getconnections) == "function" then
+        for _, sig in ipairs({ "MouseButton1Down", "MouseButton1Up", "Activated" }) do
+            pcall(function()
+                for _, c in ipairs(getconnections(b[sig])) do if c.Fire then c:Fire() end end
+            end)
+        end
+        return true
+    end
+    return false
+end
+
+-- Pastikan di base: kalau jauh, pencet Base (teleport game) lalu tunggu sampai.
+local function ensureAtBase(base)
+    local myHrp = hrp()
+    if base and myHrp and (myHrp.Position - base).Magnitude <= 45 then return true end
+    if pressBase() then
+        local t0 = os.clock()
+        repeat task.wait(0.2) until (base and hrp() and (hrp().Position - base).Magnitude <= 45) or os.clock() - t0 > 6
+        return true
+    end
+    if base then return walkTo(base, 12) end -- fallback kalau tombol tak ada
+    return false
+end
+
+-- Pegang telur (Tool beratribut EggId, mis. "Sand Egg") buat step PlaceEgg.
+local function equipEgg()
+    local c, h = char(), hum()
+    if not (c and h) then return nil end
+    local held = c:FindFirstChildOfClass("Tool")
+    if held and held:GetAttribute("EggId") ~= nil then return held end
+    local bp = LP:FindFirstChildOfClass("Backpack")
+    for _, v in ipairs((bp and bp:GetChildren()) or {}) do
+        if v:IsA("Tool") and v:GetAttribute("EggId") ~= nil then
+            h:EquipTool(v); return v
+        end
+    end
+    return nil
+end
+
+-- Pegang pet (Tool beratribut PetSpecies/PetId) buat step PlacePet.
+local function equipPet()
+    local c, h = char(), hum()
+    if not (c and h) then return nil end
+    local held = c:FindFirstChildOfClass("Tool")
+    if held and (held:GetAttribute("PetSpecies") ~= nil or held:GetAttribute("PetId") ~= nil) then return held end
+    local bp = LP:FindFirstChildOfClass("Backpack")
+    for _, v in ipairs((bp and bp:GetChildren()) or {}) do
+        if v:IsA("Tool") and (v:GetAttribute("PetSpecies") ~= nil or v:GetAttribute("PetId") ~= nil) then
+            h:EquipTool(v); return v
+        end
+    end
+    return nil
+end
+
 -- Paksa karakter BERHENTI jalan lalu menghadap target (rotasi di tempat saja,
 -- posisi tak berubah). Diam = syarat wajib server mau menebang.
 local function faceAndHalt(targetPos)
@@ -131,6 +264,76 @@ local function standpointNear(treePos, dist)
     local dir = Vector3.new(from.X - treePos.X, 0, from.Z - treePos.Z)
     if dir.Magnitude < 0.5 then dir = Vector3.new(0, 0, 1) end
     return Vector3.new(treePos.X, from.Y, treePos.Z) + dir.Unit * (dist or 5)
+end
+
+-- ===== penempatan egg/pet ke pen (TERBUKTI live 2026-12-17) =====
+-- Mekanik dari kode game sendiri (PlayerScripts.EggTapClient): tap sambil pegang
+-- egg/pet -> game panggil `tool:Activate()` (aktivasi Tool NATIVE, direplikasi ke
+-- server TANPA RemoteEvent -- itu sebab tak ada FireServer yg ketangkap). Server
+-- menaruh egg di pen asal pemain cukup DEKAT pusat pen. Gate = Config.Tutorial.PenInside=14
+-- (terukur: berdiri 18 stud GAGAL, 6 stud BERHASIL). :Activate() dari thread executor
+-- mereplikasi aktivasi (sama jalur seperti InputEnded di mobile).
+local myPlotCache
+local function myPlot()
+    if myPlotCache and myPlotCache.Parent then return myPlotCache end
+    for _, p in ipairs(workspace.Plots:GetChildren()) do
+        if p:GetAttribute("OwnerUserId") == LP.UserId then myPlotCache = p return p end
+    end
+    return nil
+end
+
+-- Titik berdiri buat menaruh: kalau pen sudah ada egg -> dekat egg terdekat (terbukti);
+-- kalau pen kosong (egg tutorial pertama) -> pusat part Plate = pusat pen.
+local function penAnchor()
+    local p = myPlot()
+    if not p then return nil end
+    local hp = hrp()
+    local eggsF = p:FindFirstChild("Eggs")
+    if eggsF and #eggsF:GetChildren() > 0 then
+        local best, bd
+        for _, e in ipairs(eggsF:GetChildren()) do
+            local ep = e:GetPivot().Position
+            local d = hp and (Vector3.new(ep.X, 0, ep.Z) - Vector3.new(hp.Position.X, 0, hp.Position.Z)).Magnitude or 0
+            if not bd or d < bd then best, bd = ep, d end
+        end
+        if best then return best end
+    end
+    local plate = p:FindFirstChild("Plate")
+    if plate and plate:IsA("BasePart") then return plate.Position end
+    return p:GetPivot().Position
+end
+
+-- Masih ada Tool yang cocok (predikat) di karakter/tas? Dipakai cek "sudah tertaruh".
+local function hasItem(check)
+    local c = char()
+    if c then for _, v in ipairs(c:GetChildren()) do if v:IsA("Tool") and check(v) then return true end end end
+    local bp = LP:FindFirstChildOfClass("Backpack")
+    for _, v in ipairs((bp and bp:GetChildren()) or {}) do if v:IsA("Tool") and check(v) then return true end end
+    return false
+end
+local function isEgg(t) return t:GetAttribute("EggId") ~= nil end
+local function isPet(t) return t:GetAttribute("PetSpecies") ~= nil or t:GetAttribute("PetId") ~= nil end
+
+-- Taruh item di pen: equip -> jalan ke ~7 stud dari pusat pen -> tool:Activate().
+-- Berhasil = tool-nya hilang dari karakter/tas (server menyerap jadi Model di folder pen).
+local function placeInPen(check, equipFn)
+    if not hasItem(check) then return true end
+    for _ = 1, 5 do
+        if not hasItem(check) then return true end
+        local item = equipFn()
+        if not item then return not hasItem(check) end
+        local anchor = penAnchor()
+        if anchor then
+            local hp = hrp()
+            local stand = anchor + Vector3.new(-6, 0, 0)   -- sedikit menepi biar tak numpuk
+            walkTo(Vector3.new(stand.X, hp and hp.Position.Y or stand.Y, stand.Z), 7)
+            faceAndHalt(anchor)
+        end
+        item = equipFn()                                   -- re-equip kalau lepas saat jalan
+        if item then pcall(function() item:Activate() end) end
+        task.wait(0.8)
+    end
+    return not hasItem(check)
 end
 
 -- ===== pohon =====
@@ -193,6 +396,35 @@ local function chopMyTree()
     return true
 end
 
+-- Latihan step Train: berdiri di TrainingSpot plot-ku, DIAM + AutoSwing, dan LOOP
+-- sampai TutorialStep berubah. KUNCI: gate-nya BUKAN Force>=900 (terukur: di Force=3511
+-- step masih "Train"); butuh latihan AKTIF berkelanjutan sampai tick training server
+-- melewatinya (terbukti selesai saat Force menanjak jauh). Timeout longgar.
+local function trainAtSpot(timeout)
+    local spot = trainingSpot()
+    if not spot then log("train: TrainingSpot tak ketemu"); return false end
+    local startStep = step()
+    equipAxe()
+    walkTo(spot, 4)
+    faceAndHalt(spot)
+    equipAxe()
+    setAutoSwing(true)
+    local t0 = os.clock()
+    while step() == startStep and os.clock() - t0 < (timeout or 120) do
+        setAutoSwing(true)
+        local hp = hrp()
+        if hp and (Vector3.new(hp.Position.X, 0, hp.Position.Z) - Vector3.new(spot.X, 0, spot.Z)).Magnitude > 8 then
+            walkTo(spot, 4)   -- kalau terdorong menjauh, balik ke titik latih
+        end
+        faceAndHalt(spot)
+        task.wait(0.5)
+    end
+    setAutoSwing(false)
+    local advanced = step() ~= startStep
+    log("train: latihan selesai? step", startStep, "->", step())
+    return advanced
+end
+
 -- ===== prompt =====
 -- Cari ProximityPrompt terdekat (nama cocok + ActionText memuat substr) dalam radius
 -- dari titik acuan, jalan ke dalam jangkauannya, lalu picu.
@@ -225,6 +457,9 @@ local function firePrompt(wantName, actionSub, nearPos, radius)
 end
 
 -- ===== driver per-step =====
+-- Step-step ini terjadi DI BASE -> wajib pulang dulu (tombol Base), bukan jalan jauh.
+local BASE_STEPS = { Home = true, Feed = true, Take = true, PlaceEgg = true, Hatch = true, PlacePet = true, Upgrade = true }
+
 local function handle(s, base)
     equipAxe()
 
@@ -234,27 +469,44 @@ local function handle(s, base)
     -- Buah tumbang -> pungut (BuyPrompt "Pick up"), dekat posisiku.
     if LP:GetAttribute("CarriedFruit") == nil and firePrompt("BuyPrompt", "pick", hrp() and hrp().Position, 60) then return end
 
-    if s == "Feed" and firePrompt("EggPrompt", "feed", base, 45) then return end
-    if s == "Take" and firePrompt("EggPrompt", "take", base, 45) then return end
-    if s == "Hatch" and firePrompt("HatchPrompt", "hatch", base, 45) then return end
-    if s == "Upgrade" and firePrompt("UpgradePrompt", nil, base, 45) then return end
-
+    -- Train: latih di TrainingSpot plot-ku (DIAM + AutoSwing), loop sampai step maju.
+    -- Bukan di pohon. Pulang dulu biar titik latih dekat, lalu latihan berkelanjutan.
     if s == "Train" then
-        -- latih: tebang pohon berdiri terdekat pakai mekanik sama (diam + AutoSwing).
-        local t = nearestStandingTree()
-        if t then
-            autoChop(t, 10)
-        elseif base then
-            walkTo(base, 10)
-        end
-        setAutoSwing(false)
+        ensureAtBase(base)
+        trainAtSpot(120)
         return
     end
 
-    -- Home / PlaceEgg / PlacePet / lainnya: cukup jalan ke base, server auto-maju.
-    if base then walkTo(base, 10) end
-    -- fallback umum: coba picu prompt apa pun yang relevan di sekitar base.
-    firePrompt("EggPrompt", nil, base, 30)
+    -- Upgrade: fire TrainUpgrade:FireServer() TANPA argumen (terbukti: TrainingLevel 1->2,
+    -- step->Train). Tak perlu di base, tapi pulang dulu tak masalah. Prompt = cadangan.
+    if s == "Upgrade" then
+        if TRAIN_UPGRADE then
+            log("upgrade: TrainUpgrade:FireServer()")
+            pcall(function() TRAIN_UPGRADE:FireServer() end)
+        else
+            firePrompt("UpgradePrompt", nil, base, 45)
+        end
+        return
+    end
+
+    -- Semua step sisanya di base -> teleport pulang dulu (tombol Base = anti muter/nyangkut).
+    if BASE_STEPS[s] then ensureAtBase(base) end
+
+    -- PlaceEgg / PlacePet: equip item -> jalan ke dalam pen -> tool:Activate() (terbukti).
+    if s == "PlaceEgg" then
+        log("PlaceEgg:", placeInPen(isEgg, equipEgg) and "egg masuk pen" or "GAGAL (cek posisi pen)")
+        return
+    end
+    if s == "PlacePet" then
+        log("PlacePet:", placeInPen(isPet, equipPet) and "pet masuk pen" or "GAGAL (cek posisi pen)")
+        return
+    end
+
+    if s == "Feed" and firePrompt("EggPrompt", "feed", base, 45) then return end
+    if s == "Take" and firePrompt("EggPrompt", "take", base, 45) then return end
+    if s == "Hatch" and firePrompt("HatchPrompt", "hatch", base, 45) then return end
+
+    -- Home / lainnya: sudah di base (ensureAtBase); server auto-maju.
 end
 
 -- ===== main =====
