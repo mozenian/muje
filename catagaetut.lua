@@ -596,5 +596,6 @@ local function run()
     log("TUTORIAL SELESAI (TutorialStep = nil)")
     return true
 end
+log("test1")
 
 return run()
