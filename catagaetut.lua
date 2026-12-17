@@ -142,16 +142,23 @@ local function walkTo(pos, reachDist)
                 if wp.Action == Enum.PathWaypointAction.Jump then h.Jump = true end
                 h:MoveTo(wp.Position)
                 local tw = os.clock()
+                local lastPos, lastChk = myHrp.Position, os.clock()
                 while os.clock() - tw < 2 do
                     local hp = hrp()
                     if not hp then break end
                     if (hp.Position - wp.Position).Magnitude < 4 then break end
                     if (hp.Position - pos).Magnitude <= reachDist then return true end
+                    -- NYANGKUT -> LONCAT (saran user: nabrak benda, loncat biasanya lolos).
+                    -- Cek tiap ~0.4 dtk: gerak < 1 stud = tersangkut.
+                    if os.clock() - lastChk > 0.4 then
+                        if (hp.Position - lastPos).Magnitude < 1 then h.Jump = true end
+                        lastPos, lastChk = hp.Position, os.clock()
+                    end
                     task.wait(0.07)
                 end
             end
         else
-            h:MoveTo(pos) -- navmesh gagal -> lurus, re-path iterasi berikut
+            h:MoveTo(pos); h.Jump = true -- navmesh gagal -> lurus + loncat, re-path iterasi berikut
             task.wait(0.4)
         end
     end
@@ -460,11 +467,19 @@ local function walkHome()
                 if wp.Action == Enum.PathWaypointAction.Jump then h.Jump = true end
                 h:MoveTo(wp.Position)
                 local tw = os.clock()
-                repeat task.wait(0.1) until (not hrp()) or (hrp().Position - wp.Position).Magnitude < 4
+                local lastPos, lastChk = hp.Position, os.clock()
+                repeat
+                    task.wait(0.1)
+                    local now = hrp()
+                    if now and os.clock() - lastChk > 0.4 then       -- nyangkut -> loncat
+                        if (now.Position - lastPos).Magnitude < 1 then h.Jump = true end
+                        lastPos, lastChk = now.Position, os.clock()
+                    end
+                until (not hrp()) or (hrp().Position - wp.Position).Magnitude < 4
                     or os.clock() - tw > 1.5 or step() ~= "Home"
             end
         else
-            h:MoveTo(dest); task.wait(0.4)                 -- navmesh gagal -> lurus, re-path
+            h:MoveTo(dest); h.Jump = true; task.wait(0.4)  -- navmesh gagal -> lurus + loncat
         end
     end
 end
@@ -500,6 +515,71 @@ local function firePrompt(wantName, actionSub, nearPos, radius)
     return true
 end
 
+-- Buah tumbang MILIKKU di GroundFruits (atribut OnlyFor==UserId). KUNCI: di zona chop ramai
+-- buah pemain lain -- BuyPrompt mereka disabled utk kita, dan firePrompt "terdekat" bikin bot
+-- SALAH JALAN ke buah orang lain (terbukti live: buahku 15 stud, dia malah ke buah dist 0 milik
+-- pemain lain yg promptnya mati). Jadi pungut WAJIB difilter pemilik.
+local function myGroundFruit()
+    local gf = workspace:FindFirstChild("GroundFruits")
+    for _, m in ipairs(gf and gf:GetChildren() or {}) do
+        if m:IsA("Model") and m:GetAttribute("OnlyFor") == LP.UserId then return m end
+    end
+    return nil
+end
+
+local function pickMyFruit()
+    local fruit = myGroundFruit()
+    if not fruit then return false end
+    local bp
+    for _, d in ipairs(fruit:GetDescendants()) do
+        if d:IsA("ProximityPrompt") and d.Name == "BuyPrompt" then bp = d break end
+    end
+    if not bp then return false end
+    log("pungut: buahku", fruit.Name, "jarak", hrp() and math.floor((fruit:GetPivot().Position - hrp().Position).Magnitude) or "?")
+    walkTo(fruit:GetPivot().Position, math.max(4, bp.MaxActivationDistance - 2))
+    for _ = 1, 6 do
+        if LP:GetAttribute("CarriedFruit") ~= nil then return true end
+        if not (fruit.Parent and bp.Parent) then return true end
+        pcall(function() fireproximityprompt(bp, math.max(0.1, bp.HoldDuration)) end)
+        task.wait(0.4)
+    end
+    return LP:GetAttribute("CarriedFruit") ~= nil
+end
+
+-- Picu ProximityPrompt (nama + ActionText) yang ADA DI DALAM plot-ku saja. Lebih aman dari
+-- firePrompt generik: di area ramai, nearest-match bisa kena prompt pemain lain yg disabled.
+-- Dipakai Feed/Take/Hatch (egg/incubator-ku bisa >45 stud dari pusat base -> radius lama miss).
+local function firePromptInMyPlot(wantName, actionSub)
+    local p = myPlot()
+    if not p then return false end
+    local myHrp = hrp()
+    local best, bestD, bestPos
+    for _, d in ipairs(p:GetDescendants()) do
+        if d:IsA("ProximityPrompt") and d.Name == wantName and d.Enabled then
+            local act = (d.ActionText or ""):lower()
+            if (not actionSub) or act:find(actionSub, 1, true) then
+                local part = d.Parent
+                local pp = part and (part:IsA("BasePart") and part.Position
+                    or (part:IsA("Attachment") and part.WorldPosition)
+                    or (part:IsA("Model") and part:GetPivot().Position))
+                if pp then
+                    local dd = myHrp and (pp - myHrp.Position).Magnitude or 0
+                    if not bestD or dd < bestD then best, bestD, bestPos = d, dd, pp end
+                end
+            end
+        end
+    end
+    if not best then return false end
+    log("prompt(plot):", best.Name, "/", best.ActionText)
+    walkTo(bestPos, math.max(4, best.MaxActivationDistance - 2))
+    for _ = 1, 5 do
+        pcall(function() fireproximityprompt(best, math.max(0.1, best.HoldDuration)) end)
+        task.wait(0.4)
+        if not best.Parent then return true end
+    end
+    return true
+end
+
 -- ===== driver per-step =====
 -- Step di base -> pulang dulu (tombol/remote Base). Home TIDAK di sini (travel diblokir
 -- saat bawa buah; Home diselesaikan dengan JALAN keluar zona -> lihat walkHome).
@@ -513,20 +593,15 @@ local function handle(s, base)
     if myTree() then
         chopMyTree()
         task.wait(0.6)                                   -- beri waktu buah spawn di GroundFruits
-        local t0 = os.clock()
-        repeat
-            if LP:GetAttribute("CarriedFruit") ~= nil then break end
-            if firePrompt("BuyPrompt", "pick", hrp() and hrp().Position, 60) then return end
-            task.wait(0.3)
-        until os.clock() - t0 > 3
+        pickMyFruit()                                    -- pungut buahKU (bukan punya pemain lain)
         return
     end
 
     -- Home: bawa buah keluar zona chop dengan JALAN (travel diblokir saat bawa buah).
     if s == "Home" then walkHome(); return end
 
-    -- Buah tumbang (tanpa pohon berdiri) -> pungut sekali. Tak ada buah = scan cepat, murah.
-    if LP:GetAttribute("CarriedFruit") == nil and firePrompt("BuyPrompt", "pick", hrp() and hrp().Position, 60) then return end
+    -- Buah-KU tumbang (tanpa pohon berdiri) -> pungut. Tak ada buahku = lewati (murah).
+    if LP:GetAttribute("CarriedFruit") == nil and myGroundFruit() then pickMyFruit(); return end
 
     -- Train: latih di TrainingSpot plot-ku (DIAM + AutoSwing), loop sampai step maju.
     -- Bukan di pohon. Pulang dulu biar titik latih dekat, lalu latihan berkelanjutan.
@@ -561,9 +636,10 @@ local function handle(s, base)
         return
     end
 
-    if s == "Feed" and firePrompt("EggPrompt", "feed", base, 45) then return end
-    if s == "Take" and firePrompt("EggPrompt", "take", base, 45) then return end
-    if s == "Hatch" and firePrompt("HatchPrompt", "hatch", base, 45) then return end
+    -- Feed/Take/Hatch: prompt pada egg/incubator DI PLOT-KU (bukan nearest yg bisa punya orang).
+    if s == "Feed" and firePromptInMyPlot("EggPrompt", "feed") then return end
+    if s == "Take" and firePromptInMyPlot("EggPrompt", "take") then return end
+    if s == "Hatch" and firePromptInMyPlot("HatchPrompt", "hatch") then return end
 
     -- Lainnya: sudah di base (ensureAtBase); server auto-maju.
 end
@@ -574,7 +650,10 @@ local function run()
         log("sudah lewat tutorial, lanjut.")
         return true
     end
-    log("mulai auto-tutorial (v2 AutoSwing). step =", step())
+    -- Penanda BUILD: kalau log tak menunjukkan baris ini, berarti bot me-load salinan
+    -- LAMA dari cache CDN (raw.githubusercontent ~5 mnt) -- rejoin lalu jalankan lagi.
+    log("BUILD 2026-12-17d | pungut+hatch filter-pemilik + loncat-kalau-nyangkut + walkHome + StepTimeout=8")
+    log("mulai auto-tutorial. step =", step())
     local start = os.clock()
     while step() ~= nil do
         if os.clock() - start > TOTAL_TIMEOUT then
@@ -596,6 +675,5 @@ local function run()
     log("TUTORIAL SELESAI (TutorialStep = nil)")
     return true
 end
-log("test1")
 
 return run()
