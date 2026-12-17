@@ -15,8 +15,11 @@
 --           Pohon tutorial: tag FruitTree, atribut OnlyFor==UserId, State "Standing".
 --   pungut/feed/take/hatch : ProximityPrompt (BuyPrompt/EggPrompt/HatchPrompt) ->
 --           fireproximityprompt(prompt). Terbukti ada di executor; Hatch sudah diuji live.
---   travel ke base : JANGAN jalan jauh (bikin muter/nyangkut). Pencet tombol
---           PlayerGui.Travel.Buttons.Base.Button via firesignal(Activated) -> teleport bawaan.
+--   home : bawa buah KELUAR zona chop dgn JALAN (travel DIBLOKIR server saat bawa buah --
+--           itu arti "RUN OUT WITH YOUR FRUIT"). Keluar zona ~65 stud -> buah secured ->
+--           step maju. JANGAN teleport di sini (ditolak). Lihat walkHome.
+--   travel ke base (step non-Home) : Remotes.Travel:FireServer("Base") = teleport bawaan
+--           (jalur asli UI.TravelButtons; melewati gate UI yg bikin firesignal gagal diam).
 --   upgrade : Remotes.TrainUpgrade:FireServer() TANPA argumen -> TrainingLevel 1->2,
 --           step->Train (TERBUKTI live 2026-12-17). Bukan prompt.
 --   train : latih di Plot-ku Base.Training.TrainingSpot -> diam + AutoSwing (bukan pohon).
@@ -40,12 +43,17 @@ local LP = Players.LocalPlayer
 -- Remote upgrade latihan (step Upgrade). TrainUpgrade:FireServer() tanpa argumen.
 local REMOTES = ReplicatedStorage:FindFirstChild("EggGame") and ReplicatedStorage.EggGame:FindFirstChild("Remotes")
 local TRAIN_UPGRADE = REMOTES and REMOTES:FindFirstChild("TrainUpgrade")
+-- Travel:FireServer("Base") = teleport ke base (jalur sebenarnya dari UI.TravelButtons).
+-- Ini melewati gate UI (u4.Visible) yang bikin firesignal tombol gagal diam-diam.
+-- CATATAN: server MENOLAK travel saat masih bawa buah (step Home) -- itu memang desain,
+-- Home diselesaikan dengan JALAN keluar zona chop, bukan teleport.
+local TRAVEL = REMOTES and REMOTES:FindFirstChild("Travel")
 
 
 local CFG = (type(getgenv) == "function" and type(getgenv().MozeAutoTutorialConfig) == "table")
     and getgenv().MozeAutoTutorialConfig or {}
 local DEBUG = CFG.Debug ~= false          -- log langkah (default ON biar mudah debug)
-local STEP_TIMEOUT = tonumber(CFG.StepTimeout) or 25 -- detik maks per step sebelum retry/skip
+local STEP_TIMEOUT = tonumber(CFG.StepTimeout) or 8 -- detik tunggu step maju sebelum ulang handle
 local TOTAL_TIMEOUT = tonumber(CFG.TotalTimeout) or 420
 
 local function log(...) if DEBUG then print("[AutoTut]", ...) end end
@@ -182,8 +190,10 @@ local function baseButton()
 end
 
 local function pressBase()
+    -- UTAMA: fire remote Travel langsung (melewati gate UI yang bikin firesignal gagal diam).
+    if TRAVEL then pcall(function() TRAVEL:FireServer("Base") end) end
     local b = baseButton()
-    if not b then return false end
+    if not b then return TRAVEL ~= nil end
     if type(firesignal) == "function" then
         pcall(function() firesignal(b.MouseButton1Down) end)
         task.wait(0.05)
@@ -425,6 +435,40 @@ local function trainAtSpot(timeout)
     return advanced
 end
 
+-- Step "Home": bawa buah KELUAR zona chop. Travel DIBLOKIR server selama bawa buah
+-- (itu arti banner "RUN OUT WITH YOUR FRUIT"). Begitu keluar zona, buah "secured" dan
+-- step maju sendiri (TERUKUR: cukup ~65 stud jalan ke arah base, bukan harus sampai base).
+-- Jadi: jalan ke arah base/pen, dan BERHENTI begitu step bukan "Home" lagi.
+local function walkHome()
+    local dest = baseAnchor()
+    if not dest then
+        local p = myPlot()
+        local plate = p and p:FindFirstChild("Plate")
+        dest = plate and plate.Position
+    end
+    local h = hum()
+    if not (dest and h) then return end
+    local t0 = os.clock()
+    while step() == "Home" and os.clock() - t0 < 25 do
+        local hp = hrp()
+        if not hp then break end
+        local path = PathfindingService:CreatePath({ AgentRadius = 3, AgentHeight = 5, AgentCanJump = true, WaypointSpacing = 8 })
+        local ok = pcall(function() path:ComputeAsync(hp.Position, dest) end)
+        if ok and path.Status == Enum.PathStatus.Success then
+            for _, wp in ipairs(path:GetWaypoints()) do
+                if step() ~= "Home" then return end       -- buah sudah secured -> stop
+                if wp.Action == Enum.PathWaypointAction.Jump then h.Jump = true end
+                h:MoveTo(wp.Position)
+                local tw = os.clock()
+                repeat task.wait(0.1) until (not hrp()) or (hrp().Position - wp.Position).Magnitude < 4
+                    or os.clock() - tw > 1.5 or step() ~= "Home"
+            end
+        else
+            h:MoveTo(dest); task.wait(0.4)                 -- navmesh gagal -> lurus, re-path
+        end
+    end
+end
+
 -- ===== prompt =====
 -- Cari ProximityPrompt terdekat (nama cocok + ActionText memuat substr) dalam radius
 -- dari titik acuan, jalan ke dalam jangkauannya, lalu picu.
@@ -457,16 +501,31 @@ local function firePrompt(wantName, actionSub, nearPos, radius)
 end
 
 -- ===== driver per-step =====
--- Step-step ini terjadi DI BASE -> wajib pulang dulu (tombol Base), bukan jalan jauh.
-local BASE_STEPS = { Home = true, Feed = true, Take = true, PlaceEgg = true, Hatch = true, PlacePet = true, Upgrade = true }
+-- Step di base -> pulang dulu (tombol/remote Base). Home TIDAK di sini (travel diblokir
+-- saat bawa buah; Home diselesaikan dengan JALAN keluar zona -> lihat walkHome).
+local BASE_STEPS = { Feed = true, Take = true, PlaceEgg = true, Hatch = true, PlacePet = true, Upgrade = true }
 
 local function handle(s, base)
     equipAxe()
 
-    -- Pohon tutorial masih berdiri -> tebang (step "Chop"/sejenis).
-    if myTree() then chopMyTree(); return end
+    -- Pohon tutorial masih berdiri -> tebang, lalu LANGSUNG pungut di pass yang sama.
+    -- (Dulu return di sini bikin nunggu 25 dtk penuh sebelum memungut -- itu "lama"-nya.)
+    if myTree() then
+        chopMyTree()
+        task.wait(0.6)                                   -- beri waktu buah spawn di GroundFruits
+        local t0 = os.clock()
+        repeat
+            if LP:GetAttribute("CarriedFruit") ~= nil then break end
+            if firePrompt("BuyPrompt", "pick", hrp() and hrp().Position, 60) then return end
+            task.wait(0.3)
+        until os.clock() - t0 > 3
+        return
+    end
 
-    -- Buah tumbang -> pungut (BuyPrompt "Pick up"), dekat posisiku.
+    -- Home: bawa buah keluar zona chop dengan JALAN (travel diblokir saat bawa buah).
+    if s == "Home" then walkHome(); return end
+
+    -- Buah tumbang (tanpa pohon berdiri) -> pungut sekali. Tak ada buah = scan cepat, murah.
     if LP:GetAttribute("CarriedFruit") == nil and firePrompt("BuyPrompt", "pick", hrp() and hrp().Position, 60) then return end
 
     -- Train: latih di TrainingSpot plot-ku (DIAM + AutoSwing), loop sampai step maju.
@@ -506,7 +565,7 @@ local function handle(s, base)
     if s == "Take" and firePrompt("EggPrompt", "take", base, 45) then return end
     if s == "Hatch" and firePrompt("HatchPrompt", "hatch", base, 45) then return end
 
-    -- Home / lainnya: sudah di base (ensureAtBase); server auto-maju.
+    -- Lainnya: sudah di base (ensureAtBase); server auto-maju.
 end
 
 -- ===== main =====
