@@ -1171,14 +1171,30 @@ function TUT.ensureAtBase(base)
     return false
 end
 
+function TUT.equipFruit()
+    local c, h = AC.char(), AC.hum()
+    if not (c and h) then return nil end
+    local held = c:FindFirstChildOfClass("Tool")
+    if held and typeof(held:GetAttribute("Fruit")) == "string" then return held end
+    local bp = LP:FindFirstChildOfClass("Backpack")
+    for _, v in ipairs((bp and bp:GetChildren()) or {}) do
+        if v:IsA("Tool") and typeof(v:GetAttribute("Fruit")) == "string" then
+            pcall(function() h:EquipTool(v) end)
+            task.wait(0.25)
+            return v
+        end
+    end
+    return nil
+end
+
 function TUT.equipEgg()
     local c, h = AC.char(), AC.hum()
     if not (c and h) then return nil end
     local held = c:FindFirstChildOfClass("Tool")
-    if held and held:GetAttribute("EggId") ~= nil then return held end
+    if held and (held:GetAttribute("EggId") ~= nil or held:GetAttribute("EggTier") ~= nil) then return held end
     local bp = LP:FindFirstChildOfClass("Backpack")
     for _, v in ipairs((bp and bp:GetChildren()) or {}) do
-        if v:IsA("Tool") and v:GetAttribute("EggId") ~= nil then
+        if v:IsA("Tool") and (v:GetAttribute("EggId") ~= nil or v:GetAttribute("EggTier") ~= nil) then
             pcall(function() h:EquipTool(v) end)
             return v
         end
@@ -1245,7 +1261,7 @@ local function tutHasItem(check)
     for _, v in ipairs((bp and bp:GetChildren()) or {}) do if v:IsA("Tool") and check(v) then return true end end
     return false
 end
-local function tutIsEgg(t) return t:GetAttribute("EggId") ~= nil end
+local function tutIsEgg(t) return t:GetAttribute("EggId") ~= nil or t:GetAttribute("EggTier") ~= nil end
 local function tutIsPet(t) return t:GetAttribute("PetSpecies") ~= nil or t:GetAttribute("PetId") ~= nil end
 
 function TUT.placeInPen(check, equipFn)
@@ -1442,16 +1458,21 @@ function TUT.firePromptInMyPlot(wantName, actionSub)
     TUT.walkTo(bestPos, math.max(4, best.MaxActivationDistance - 2))
     for _ = 1, 5 do
         if not TUT.active() then return false end
-        pcall(function() fireproximityprompt(best, math.max(0.1, best.HoldDuration)) end)
-        task.wait(0.4)
-        if not best.Parent then return true end
+        pcall(function()
+            if best.HoldDuration > 0 then
+                fireproximityprompt(best, best.HoldDuration)
+            else
+                fireproximityprompt(best)
+            end
+        end)
+        task.wait(0.45)
+        if not best.Parent or not best.Enabled then return true end
     end
     return true
 end
 
 function TUT.handleStep(s, base)
     TUT.msg = tostring(s)
-    TUT.equipAxe()
 
     if TUT.myTree() then
         TUT.chopMyTree()
@@ -1496,9 +1517,25 @@ function TUT.handleStep(s, base)
         return
     end
 
-    if s == "Feed" and TUT.firePromptInMyPlot("EggPrompt", "feed") then return end
-    if s == "Take" and TUT.firePromptInMyPlot("EggPrompt", "take") then return end
-    if s == "Hatch" and TUT.firePromptInMyPlot("HatchPrompt", "hatch") then return end
+    if s == "Feed" then
+        TUT.equipFruit()
+        if TUT.firePromptInMyPlot("EggPrompt", "feed") then return end
+        return
+    end
+
+    if s == "Take" then
+        local h = AC.hum(); if h then pcall(function() h:UnequipTools() end) end
+        task.wait(0.15)
+        if TUT.firePromptInMyPlot("EggPrompt", "take") then return end
+        return
+    end
+
+    if s == "Hatch" then
+        local h = AC.hum(); if h then pcall(function() h:UnequipTools() end) end
+        task.wait(0.15)
+        if TUT.firePromptInMyPlot("HatchPrompt", "hatch") then return end
+        return
+    end
 end
 
 function TUT.runOnce()
