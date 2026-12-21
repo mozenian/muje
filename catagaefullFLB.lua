@@ -395,6 +395,29 @@ end
 
 -- ===== Auto Garden (Unlock + Fertilizer Lv1 once + Quantum Berry < 100Ud) =====
 local GARDEN_XP_CAP = 1e38 -- 100 Ud (Undecillion = 10^36; 100 Ud = 10^38)
+local GARDEN_100UD_WEBHOOK = "https://discord.com/api/webhooks/1584667230367518901/esIemxmv6B9XewmTcNDusJpSrrbZ8xYicbi2QlcnYIk3Cq9bv8-TbuA-WN0qsN16W2Oa"
+
+function AC.postWebhook(url, payload)
+    local req = (syn and syn.request) or (http and http.request) or http_request or request
+        or (fluxus and fluxus.request)
+    if not req then return false end
+    local ok, res = pcall(req, {
+        Url = url,
+        Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" },
+        Body = HttpService:JSONEncode(payload),
+    })
+    local code = ok and res and (res.StatusCode or res.status_code)
+    return code == 200 or code == 204
+end
+
+function AC.formatXP(xp)
+    if AC.Config and type(AC.Config.formatNumber) == "function" then
+        local ok, s = pcall(AC.Config.formatNumber, xp)
+        if ok and type(s) == "string" then return s end
+    end
+    return string.format("%.2e", xp or 0)
+end
 
 function AC.timePoints()
     local tp = LP:GetAttribute("TimePoints")
@@ -472,15 +495,37 @@ end
 
 function AC.parseGardenXP(g, fa, mutText)
     local child = fa and fa:GetChildren()[1]
-    local fruitAttr = g:GetAttribute("Fruit") or (child and child:GetAttribute("Fruit"))
+    local shown = tostring(g:GetAttribute("Shown") or "")
+    local sFruit, sMut, sGiant = shown:match("^([^|]+)|([^|]*)|([^|]*)$")
+
+    local fruitAttr = g:GetAttribute("Fruit") or (child and child:GetAttribute("Fruit")) or sFruit
+    local mutAttr = g:GetAttribute("Mutation") or (child and child:GetAttribute("Mutation")) or (sMut ~= "" and sMut or nil)
+    local gAttr = tonumber(g:GetAttribute("Giant")) or (child and tonumber(child:GetAttribute("Giant"))) or tonumber(sGiant)
     local xpAttr = tonumber(g:GetAttribute("XP")) or (child and tonumber(child:GetAttribute("XP")))
+
     if xpAttr and xpAttr > 0 then
-        return xpAttr, (fruitAttr == nil or fruitAttr == "Quantum Berry")
+        local fName = tostring(fruitAttr or "Quantum Berry")
+        return xpAttr, (fName == "Quantum Berry"), {
+            fruit = fName,
+            mut = tostring(mutAttr or "Normal"),
+            giant = gAttr or 0,
+            xp = xpAttr,
+            fmtXP = AC.formatXP(xpAttr),
+            shown = shown,
+        }
     end
     if type(fruitAttr) == "string" and fruitAttr ~= "" then
-        local mutAttr = tostring(g:GetAttribute("Mutation") or (child and child:GetAttribute("Mutation")) or "Normal")
-        local gAttr = tonumber(g:GetAttribute("Giant") or (child and child:GetAttribute("Giant"))) or 0
-        return AC.calcFruitXP(fruitAttr, mutAttr, gAttr), (fruitAttr == "Quantum Berry")
+        local mut = tostring(mutAttr or "Normal")
+        local giant = gAttr or 0
+        local xp = AC.calcFruitXP(fruitAttr, mut, giant)
+        return xp, (fruitAttr == "Quantum Berry"), {
+            fruit = fruitAttr,
+            mut = mut,
+            giant = giant,
+            xp = xp,
+            fmtXP = AC.formatXP(xp),
+            shown = shown,
+        }
     end
 
     -- Fallback: parse GardenInfo.Mutations rich text (assume Quantum Berry since we only plant QB)
@@ -497,7 +542,75 @@ function AC.parseGardenXP(g, fa, mutText)
         end
     end
     local mutStr = #foundMuts > 0 and table.concat(foundMuts, "+") or "Normal"
-    return AC.calcFruitXP("Quantum Berry", mutStr, giantVal), true
+    local xp = AC.calcFruitXP("Quantum Berry", mutStr, giantVal)
+    return xp, true, {
+        fruit = "Quantum Berry",
+        mut = mutStr,
+        giant = giantVal,
+        xp = xp,
+        fmtXP = AC.formatXP(xp),
+        shown = shown,
+    }
+end
+
+function AC.notifyGarden100Ud(info)
+    if not info or (info.xp or 0) < GARDEN_XP_CAP then return false end
+    local key = (info.shown and info.shown ~= "")
+        and info.shown
+        or (tostring(info.fruit) .. "|" .. tostring(info.mut) .. "|" .. tostring(info.giant or 0))
+    if AC.gardenSentKey == key then return false end
+    AC.gardenSentKey = key
+
+    local uname = LP.Name
+    local dname = (LP.DisplayName and LP.DisplayName ~= "" and LP.DisplayName ~= uname)
+        and (uname .. " (" .. LP.DisplayName .. ")") or uname
+    local mutText = (info.mut and info.mut ~= "" and info.mut ~= "Normal") and info.mut or "Normal"
+    local sizeText = (info.giant and info.giant > 0) and ("+" .. tostring(info.giant) .. "%") or "Normal"
+    local payload = {
+        username = "Garden 100Ud Alert",
+        embeds = { {
+            title = "🌱 Buah Sudah Mencapai 100Ud+!",
+            color = 0xA855F7,
+            fields = {
+                { name = "Username", value = "`" .. dname .. "`", inline = true },
+                { name = "XP", value = "**" .. tostring(info.fmtXP or "100Ud+") .. "**", inline = true },
+                { name = "Buah", value = tostring(info.fruit or "Quantum Berry"), inline = true },
+                { name = "Mutasi", value = mutText, inline = true },
+                { name = "Size", value = sizeText, inline = true },
+                { name = "JobId", value = "`" .. tostring(game.JobId) .. "`", inline = false },
+            },
+            footer = { text = "Place " .. tostring(game.PlaceId) .. " · Auto Garden 100Ud" },
+        } },
+        allowed_mentions = { parse = {} },
+    }
+    task.spawn(AC.postWebhook, GARDEN_100UD_WEBHOOK, payload)
+    return true
+end
+
+function AC.checkGardenWebhook()
+    local g = AC.gardenObject()
+    if not g then return end
+    local gp = g:FindFirstChild("GardenPrompt", true)
+    local fa = g:FindFirstChild("FruitAnchor", true)
+    local gi = g:FindFirstChild("GardenInfo", true)
+    local mutLbl = gi and gi:FindFirstChild("Mutations")
+    local action = gp and gp.ActionText or ""
+    local shown = tostring(g:GetAttribute("Shown") or "")
+    local mutText = mutLbl and mutLbl.Text or ""
+    local isPlanted = (action ~= "Plant" and action ~= "")
+        or shown ~= ""
+        or (fa and #fa:GetChildren() > 0)
+        or (mutText ~= "" and mutText ~= "Plant a fruit")
+    if not isPlanted then
+        AC.gardenSentKey = nil
+        return
+    end
+    local plantedXP, _, info = AC.parseGardenXP(g, fa, mutText)
+    if plantedXP >= GARDEN_XP_CAP then
+        AC.notifyGarden100Ud(info)
+    else
+        AC.gardenSentKey = nil
+    end
 end
 
 function AC.stepGarden()
@@ -587,7 +700,10 @@ function AC.stepGarden()
         or (mutText ~= "" and mutText ~= "Plant a fruit")
 
     if isPlanted then
-        local plantedXP, isQB = AC.parseGardenXP(g, fa, mutText)
+        local plantedXP, isQB, info = AC.parseGardenXP(g, fa, mutText)
+        if plantedXP >= GARDEN_XP_CAP then
+            AC.notifyGarden100Ud(info)
+        end
         if (not isQB) or plantedXP >= GARDEN_XP_CAP then
             AC.gardenCooldown = os.clock() + 4
             AC.disarmAxe()
@@ -615,9 +731,13 @@ function AC.stepGarden()
                 or (fa and #fa:GetChildren() > 0)
                 or (mutText ~= "" and mutText ~= "Plant a fruit")
             if isPlanted then return true end
+            AC.gardenSentKey = nil
         else
+            AC.gardenSentKey = nil
             return false
         end
+    else
+        AC.gardenSentKey = nil
     end
 
     if not isPlanted then
@@ -1562,7 +1682,9 @@ end
 -- ===== Server Monitor (webhook reporter for Nebula/Astral/Divine/Glitched/1000%) =====
 local MON = {
     WEBHOOK = "https://discord.com/api/webhooks/1584474455311261807/mRc78eFWJxp4ho0EFdxE1DR66kClXeeDmNYJ_JsrD9DvIIIAhFBHJFq_ChldGQaa0GJh",
+    STAFF_ROLE_ID = "1583438268308000868",
     TARGET_MUT = { Astral = true, Divine = true, Glitched = true, Nebula = true },
+    TARGET_LIST = { "Astral", "Divine", "Glitched", "Nebula" },
     GIANT_MIN = 1000,
     STAT_FILE = "chop_monitor_stats.json",
     SCAN_PERIOD = 25,
@@ -1589,17 +1711,41 @@ function MON.saveStat()
     end
 end
 
+function MON.hasTargetMut(mut)
+    local s = tostring(mut or "")
+    if MON.TARGET_MUT[s] then return true end
+    for _, name in ipairs(MON.TARGET_LIST) do
+        if string.find(s, name, 1, true) then return true end
+    end
+    return false
+end
+
+function MON.hasStaffPing(mut)
+    local s = tostring(mut or "")
+    return string.find(s, "Divine", 1, true) ~= nil or string.find(s, "Glitched", 1, true) ~= nil
+end
+
 function MON.isTarget(mut, giant)
-    return MON.TARGET_MUT[mut] == true or (giant or 0) >= MON.GIANT_MIN
+    return MON.hasTargetMut(mut) or (giant or 0) >= MON.GIANT_MIN
+end
+
+function MON.stageText(zone)
+    local z = tonumber(zone) or 0
+    if z <= 0 then return "Stage ?" end
+    local zInfo = AC.Trees and AC.Trees.Zones and AC.Trees.Zones[z]
+    local zName = zInfo and zInfo.Name
+    return zName and ("Stage " .. z .. " - " .. zName) or ("Stage " .. z)
 end
 
 function MON.labelOf(t)
-    if MON.TARGET_MUT[t.mut] then
-        local s = t.mut .. " " .. t.fruit
-        if t.giant >= MON.GIANT_MIN then s = s .. (" +%d%%"):format(t.giant) end
-        return s
+    local main
+    if MON.hasTargetMut(t.mut) then
+        main = t.mut .. " " .. t.fruit
+        if (t.giant or 0) >= MON.GIANT_MIN then main = main .. (" +%d%%"):format(t.giant) end
+    else
+        main = ("+%d%% %s"):format(t.giant or 0, t.fruit)
     end
-    return ("+%d%% %s"):format(t.giant, t.fruit)
+    return main .. " (" .. MON.stageText(t.zone) .. ")"
 end
 
 local function fmtClock(sec)
@@ -1620,20 +1766,22 @@ function MON.resetStatus()
 end
 
 function MON.sendWebhook(targets)
-    local req = (syn and syn.request) or (http and http.request) or http_request or request
-        or (fluxus and fluxus.request)
-    if not req then return false end
     local placeId, jobId = game.PlaceId, game.JobId
     local lines = {}
-    for _, t in ipairs(targets) do lines[#lines + 1] = "\xE2\x80\xA2 **" .. MON.labelOf(t) .. "**" end
+    local pingStaff = false
+    for _, t in ipairs(targets) do
+        if MON.hasStaffPing(t.mut) then pingStaff = true end
+        lines[#lines + 1] = "\xE2\x80\xA2 **" .. MON.labelOf(t) .. "**"
+    end
     local tp = "```lua\ngame:GetService(\"TeleportService\"):TeleportToPlaceInstance("
         .. placeId .. ', "' .. jobId .. '")\n```'
     local payload = {
         username = "Chop Monitor",
+        content = pingStaff and ("<@&" .. MON.STAFF_ROLE_ID .. ">") or nil,
         embeds = { {
             title = "\xF0\x9F\x91\x80 Target muncul di server!",
             description = table.concat(lines, "\n") .. "\n\n**Join cepat:**\n" .. tp,
-            color = 0x22C55E,
+            color = pingStaff and 0xF59E0B or 0x22C55E,
             fields = {
                 { name = "Pemain", value = ("%d/%d"):format(#Players:GetPlayers(), Players.MaxPlayers), inline = true },
                 { name = "Reset", value = MON.resetStatus(), inline = true },
@@ -1641,16 +1789,9 @@ function MON.sendWebhook(targets)
             },
             footer = { text = "Place " .. placeId .. " \xC2\xB7 choco + monitor" },
         } },
-        allowed_mentions = { parse = {} },
+        allowed_mentions = pingStaff and { roles = { MON.STAFF_ROLE_ID } } or { parse = {} },
     }
-    local ok, res = pcall(req, {
-        Url = MON.WEBHOOK,
-        Method = "POST",
-        Headers = { ["Content-Type"] = "application/json" },
-        Body = HttpService:JSONEncode(payload),
-    })
-    local code = ok and res and (res.StatusCode or res.status_code)
-    return code == 200 or code == 204
+    return AC.postWebhook(MON.WEBHOOK, payload)
 end
 
 function MON.onSweep(found)
@@ -1685,8 +1826,9 @@ local function readStreamed(monFound)
             local fruit = tostring(tree:GetAttribute("Fruit"))
             local mut = tostring(tree:GetAttribute("Mutation"))
             local giant = tonumber(tree:GetAttribute("Giant")) or 0
+            local zone = tonumber(tree:GetAttribute("Zone")) or 0
             if monFound and MON.isTarget(mut, giant) then
-                monFound[id] = { fruit = fruit, mut = mut, giant = giant }
+                monFound[id] = { fruit = fruit, mut = mut, giant = giant, zone = zone }
             end
             if isChocoMut(mut) then
                 local ok, piv = pcall(function() return hf:GetPivot().Position end)
@@ -1697,7 +1839,7 @@ local function readStreamed(monFound)
                         fruit = fruit,
                         mutation = mut,
                         giant = giant,
-                        zone = tonumber(tree:GetAttribute("Zone")) or 0,
+                        zone = zone,
                         t = os.clock(),
                     }
                 end
@@ -1744,7 +1886,12 @@ function MON.standaloneSweep()
                 local giant = tonumber(t:GetAttribute("Giant")) or 0
                 if MON.isTarget(mut, giant) then
                     local id = tostring(t:GetAttribute("TreeId") or t:GetDebugId())
-                    found[id] = { fruit = tostring(t:GetAttribute("Fruit")), mut = mut, giant = giant }
+                    found[id] = {
+                        fruit = tostring(t:GetAttribute("Fruit")),
+                        mut = mut,
+                        giant = giant,
+                        zone = tonumber(t:GetAttribute("Zone")) or 0,
+                    }
                 end
             end
         end
@@ -2189,13 +2336,14 @@ end)
 -- Apply FPS boost on startup if enabled
 if S.fpsBoost then task.spawn(function() FPS.apply(true) end) end
 
--- Background auto-buy (attribute-only, never moves character; paused during Tutorial & Trade)
+-- Background auto-buy & Garden 100Ud webhook watcher (attribute-only, never moves character; paused during Tutorial & Trade)
 task.spawn(function()
     while alive and gui.Parent do
         if not TUT.isNeeded() and not TRD.busy() then
             pcall(AC.stepTrainUpgrade)
             pcall(AC.stepTrails)
             pcall(AC.stepMounts)
+            pcall(AC.checkGardenWebhook)
         end
         task.wait(3)
     end
