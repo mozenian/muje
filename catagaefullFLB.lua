@@ -1773,19 +1773,22 @@ function MON.sendWebhook(targets)
         if MON.hasStaffPing(t.mut) then pingStaff = true end
         lines[#lines + 1] = "\xE2\x80\xA2 **" .. MON.labelOf(t) .. "**"
     end
-    local tp = "```lua\ngame:GetService(\"TeleportService\"):TeleportToPlaceInstance("
-        .. placeId .. ', "' .. jobId .. '")\n```'
+    local tpCode = ('game:GetService("TeleportService"):TeleportToPlaceInstance(%s, "%s")'):format(tostring(placeId), tostring(jobId))
+    local tpPC = "```lua\n" .. tpCode .. "\n```"
+    local tpMobile = "``" .. tpCode .. "``"
     local payload = {
         username = "Chop Monitor",
         content = pingStaff and ("<@&" .. MON.STAFF_ROLE_ID .. ">") or nil,
         embeds = { {
             title = "\xF0\x9F\x91\x80 Target muncul di server!",
-            description = table.concat(lines, "\n") .. "\n\n**Join cepat:**\n" .. tp,
+            description = table.concat(lines, "\n")
+                .. "\n\n**Join cepat (PC):**\n" .. tpPC
+                .. "\n**Join cepat (Mobile):**\n" .. tpMobile,
             color = pingStaff and 0xF59E0B or 0x22C55E,
             fields = {
                 { name = "Pemain", value = ("%d/%d"):format(#Players:GetPlayers(), Players.MaxPlayers), inline = true },
                 { name = "Reset", value = MON.resetStatus(), inline = true },
-                { name = "JobId", value = "`" .. jobId .. "`", inline = false },
+                { name = "JobId", value = "``" .. jobId .. "``", inline = false },
             },
             footer = { text = "Place " .. placeId .. " \xC2\xB7 choco + monitor" },
         } },
@@ -2498,48 +2501,84 @@ function AC.popBestChoco(list, refPos)
     return table.remove(list, bestIdx)
 end
 
+function AC.alignToRoad(hz, tol, budget, abortFn)
+    local h = AC.hum() if not h then return false end
+    local last = AC.pos() if not last then return false end
+    local targetTol = tol or 5
+    if math.abs(last.Z - hz) <= targetTol then return true end
+    local t0 = os.clock()
+    local stuck = 0
+    while math.abs(last.Z - hz) > targetTol and os.clock() - t0 < (budget or 6) do
+        if not alive or (abortFn and abortFn()) then return false end
+        h:MoveTo(Vector3.new(last.X, last.Y, hz))
+        task.wait(0.15)
+        local p = AC.pos() if not p then return false end
+        if (p - last).Magnitude < 0.7 then
+            stuck = stuck + 1
+            if stuck >= 3 then h.Jump = true end
+        else
+            stuck = 0
+        end
+        last = p
+        if stuck >= 10 then break end
+    end
+    local p = AC.pos()
+    return p ~= nil and math.abs(p.Z - hz) <= targetTol + 2
+end
+
 function AC.walkToChoco(targetX, targetZ, budget)
     AC.disarmAxe()
     local h = AC.hum() if not h then return false end
     local _, hz = AC.homePos()
+    local tz = targetZ or hz
     local last = AC.pos()
     if not last then return false end
+    local function stopWalk()
+        return AC.preempt() or AC.curtain()
+    end
 
-    -- Only align onto center road when traveling long distance (>130 studs) and far off-road
-    if math.abs(targetX - last.X) > 130 and math.abs(last.Z - hz) > 10 then
-        local t0 = os.clock() local stuck = 0
-        while math.abs(last.Z - hz) > 5 and os.clock() - t0 < 3.5 do
-            if AC.preempt() or AC.curtain() then return false end
-            h:MoveTo(Vector3.new(last.X, last.Y, hz))
-            task.wait(0.14)
-            local p = AC.pos() if not p then return false end
-            if (p - last).Magnitude < 0.8 then stuck = stuck + 1 else stuck = 0 end
-            last = p
-            if stuck >= 4 then break end
+    -- Unless target is on the same lane right next to us, ALWAYS walk straight onto
+    -- the center road (Z = hz) FIRST before turning toward another tree/zone.
+    local sameLocalSpot = math.abs(targetX - last.X) <= 32 and math.abs(tz - last.Z) <= 24
+    if not sameLocalSpot then
+        if not AC.alignToRoad(hz, 5, 6, stopWalk) then
+            -- If curtain closed or preempted, bail cleanly; otherwise keep going on road
+            if stopWalk() then return false end
         end
     end
 
     local t0 = os.clock() last = AC.pos() local stuck = 0
     if not last then return false end
     while os.clock() - t0 < budget do
-        if AC.preempt() or AC.curtain() then return false end
+        if stopWalk() then return false end
         local dx = targetX - last.X
-        local dz = (targetZ or hz) - last.Z
+        local dz = tz - last.Z
         if math.abs(dx) <= 11 and math.abs(dz) <= 11 then return true end
+
         local aim
-        if math.abs(dx) <= 130 then
-            -- Close enough: move straight toward exact tree coordinates (zero detour)
-            aim = Vector3.new(targetX, last.Y, targetZ or hz)
+        if sameLocalSpot or math.abs(dx) <= 22 then
+            -- Already lined up in X (or right next to target): turn straight to tree
+            aim = Vector3.new(targetX, last.Y, tz)
+        elseif math.abs(last.Z - hz) > 7 then
+            -- Drifted off center road (e.g. from dodge): return straight to Z = hz first!
+            aim = Vector3.new(last.X, last.Y, hz)
         else
-            local stepX = last.X + (dx > 0 and 55 or -55)
-            aim = Vector3.new(stepX, last.Y, hz)
+            -- Travel strictly along center road Z = hz until near targetX
+            local step = math.clamp(dx, -55, 55)
+            aim = Vector3.new(last.X + step, last.Y, hz)
         end
-        h:MoveTo(AC.dodge(aim))
+
+        h:MoveTo((math.abs(dx) > 22 and math.abs(last.Z - hz) <= 7) and AC.dodge(aim) or aim)
         task.wait(0.14)
         local p = AC.pos() if not p then return false end
-        if (p - last).Magnitude < 0.8 then stuck = stuck + 1 else stuck = 0 end
+        if (p - last).Magnitude < 0.8 then
+            stuck = stuck + 1
+            if stuck >= 3 then h.Jump = true end
+        else
+            stuck = 0
+        end
         last = p
-        if stuck >= 5 then return false end
+        if stuck >= 7 then return false end
     end
     local p = AC.pos()
     return p ~= nil and math.abs(p.X - targetX) <= 14
@@ -2671,23 +2710,17 @@ function AC.deposit(budget)
     local h = AC.hum()
     local hx, hz = AC.homePos()
     if not h then return false end
-    local t0 = os.clock() local last = AC.pos() local stuck = 0
-    if not last then return false end
-
-    -- Step 1: align squarely onto the central road (Z = hz)
-    while math.abs(last.Z - hz) > 2.5 and os.clock() - t0 < 5 do
-        if not alive or not S.autoChoco then return false end
-        if LP:GetAttribute("CarriedFruit") == nil then break end
-        h:MoveTo(Vector3.new(last.X, last.Y, hz))
-        task.wait(0.18)
-        local p = AC.pos() if not p then return false end
-        if (p - last).Magnitude < 0.8 then stuck = stuck + 1 else stuck = 0 end
-        last = p
-        if stuck >= 4 then break end
+    local function stopDep()
+        return (not alive) or (not S.autoChoco) or (LP:GetAttribute("CarriedFruit") == nil)
     end
 
+    -- Step 1: ALWAYS return straight onto the center road (Z = hz) FIRST before going -X
+    AC.alignToRoad(hz, 4, 7, stopDep)
+
     -- Step 2: walk straight down the center road (Z = hz) through ForestCurtain
-    t0 = os.clock() last = AC.pos() stuck = 0
+    local t0 = os.clock()
+    local last = AC.pos()
+    local stuck = 0
     if not last then return false end
     while os.clock() - t0 < budget do
         if not alive or not S.autoChoco then return false end
@@ -2697,16 +2730,28 @@ function AC.deposit(budget)
             AC.travel("Base")
             return true
         end
-        local stepX = math.max(hx - 10, last.X - 45)
-        -- Stay strictly straight along Z = hz when approaching ForestCurtain; only swerve far out
-        local aim = Vector3.new(stepX, last.Y, hz)
-        if last.X > hx + 35 then aim = AC.dodge(aim) end
+
+        local aim
+        if math.abs(last.Z - hz) > 6 then
+            -- Off-center: snap back perpendicular to center road before continuing -X
+            aim = Vector3.new(last.X, last.Y, hz)
+        else
+            local stepX = math.max(hx - 10, last.X - 45)
+            aim = Vector3.new(stepX, last.Y, hz)
+            if last.X > hx + 55 then aim = AC.dodge(aim) end
+        end
+
         h:MoveTo(aim)
-        task.wait(0.18)
+        task.wait(0.16)
         local p = AC.pos() if not p then return false end
-        if (p - last).Magnitude < 0.8 then stuck = stuck + 1 else stuck = 0 end
+        if (p - last).Magnitude < 0.8 then
+            stuck = stuck + 1
+            if stuck >= 3 then h.Jump = true end
+        else
+            stuck = 0
+        end
         last = p
-        if stuck >= 6 then
+        if stuck >= 8 then
             if LP:GetAttribute("CarriedFruit") == nil then
                 AC.travel("Base")
                 return true
@@ -2772,11 +2817,15 @@ function AC.waitAtFarmCurtain(mz)
             AC.msg = "ke Farm -> tunggu tirai"
             AC.travel("Trees")
             me = AC.pos()
+            if not me then task.wait(0.1); continue end
         end
 
-        -- Stand squarely right in front of ForestCurtain (x ~ hx - 6, z = hz) ready to dash
+        -- Stay on center road Z = hz BEFORE walking toward gatePos (never cut diagonally into side walls/HolidayGoblin)
         local gatePos = Vector3.new(hx - 6, me.Y, hz)
-        if math.abs(me.X - gatePos.X) > 4 or math.abs(me.Z - gatePos.Z) > 4 or me.X > hx + 2 then
+        if math.abs(me.Z - hz) > 6 then
+            local h = AC.hum()
+            if h then h:MoveTo(Vector3.new(me.X, me.Y, hz)) end
+        elseif math.abs(me.X - gatePos.X) > 4 or me.X > hx + 2 then
             local h = AC.hum()
             if h then h:MoveTo(gatePos) end
         end
