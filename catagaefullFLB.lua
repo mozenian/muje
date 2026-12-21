@@ -643,16 +643,17 @@ function AC.stepGarden()
                 AC.gardenCooldown = os.clock() + 4
                 AC.disarmAxe()
                 AC.msg = "garden: unlock"
-                AC.travel("Base")
-                g = AC.gardenObject()
-                ss = g and g:FindFirstChild("SignSpeed")
-                board = ss and ss:FindFirstChild("Board")
-                if board and AC.walkToPoint(board.Position, 20, 10, gardenAbort) then
-                    pcall(function() AC.gardenRemote:InvokeServer("HoldBegin", "Unlock", 1) end)
-                    task.wait(1.05)
-                    local ok, res = pcall(function() return AC.gardenRemote:InvokeServer("Unlock", "Speed", 1) end)
-                    if ok and res then AC.shopMsg = "Garden Unlocked!" end
-                    task.wait(0.3)
+                if AC.ensureInBase() then
+                    g = AC.gardenObject()
+                    ss = g and g:FindFirstChild("SignSpeed")
+                    board = ss and ss:FindFirstChild("Board")
+                    if board and AC.walkToPoint(board.Position, 20, 10, gardenAbort) then
+                        pcall(function() AC.gardenRemote:InvokeServer("HoldBegin", "Unlock", 1) end)
+                        task.wait(1.05)
+                        local ok, res = pcall(function() return AC.gardenRemote:InvokeServer("Unlock", "Speed", 1) end)
+                        if ok and res then AC.shopMsg = "Garden Unlocked!" end
+                        task.wait(0.3)
+                    end
                 end
                 return true
             end
@@ -670,16 +671,17 @@ function AC.stepGarden()
                 AC.gardenCooldown = os.clock() + 4
                 AC.disarmAxe()
                 AC.msg = "garden: buy fertilizer"
-                AC.travel("Base")
-                g = AC.gardenObject()
-                sl = g and g:FindFirstChild("SignLuck")
-                board = sl and sl:FindFirstChild("Board")
-                if board and AC.walkToPoint(board.Position, 20, 10, gardenAbort) then
-                    pcall(function() AC.gardenRemote:InvokeServer("HoldBegin", "Luck", 1) end)
-                    task.wait(1.05)
-                    local ok, res = pcall(function() return AC.gardenRemote:InvokeServer("Upgrade", "Luck", 1) end)
-                    if ok and res then AC.shopMsg = "Fertilizer Lv1 bought!" end
-                    task.wait(0.3)
+                if AC.ensureInBase() then
+                    g = AC.gardenObject()
+                    sl = g and g:FindFirstChild("SignLuck")
+                    board = sl and sl:FindFirstChild("Board")
+                    if board and AC.walkToPoint(board.Position, 20, 10, gardenAbort) then
+                        pcall(function() AC.gardenRemote:InvokeServer("HoldBegin", "Luck", 1) end)
+                        task.wait(1.05)
+                        local ok, res = pcall(function() return AC.gardenRemote:InvokeServer("Upgrade", "Luck", 1) end)
+                        if ok and res then AC.shopMsg = "Fertilizer Lv1 bought!" end
+                        task.wait(0.3)
+                    end
                 end
                 return true
             end
@@ -708,8 +710,7 @@ function AC.stepGarden()
             AC.gardenCooldown = os.clock() + 4
             AC.disarmAxe()
             AC.msg = "garden: cabut (>=100Ud)"
-            AC.travel("Base")
-            if AC.walkToPoint(soil.Position, 8, 10, gardenAbort) then
+            if AC.ensureInBase() and AC.walkToPoint(soil.Position, 8, 10, gardenAbort) then
                 local h = AC.hum()
                 if h then h:UnequipTools() end
                 task.wait(0.15)
@@ -746,8 +747,7 @@ function AC.stepGarden()
             AC.gardenCooldown = os.clock() + 4
             AC.disarmAxe()
             AC.msg = "garden: plant QB"
-            AC.travel("Base")
-            if AC.walkToPoint(soil.Position, 8, 10, gardenAbort) then
+            if AC.ensureInBase() and AC.walkToPoint(soil.Position, 8, 10, gardenAbort) then
                 local h = AC.hum()
                 if h and qbTool.Parent then
                     pcall(function() h:EquipTool(qbTool) end)
@@ -1092,11 +1092,15 @@ function TRD.doSendMain()
         AC.disarmAxe()
         TRD.msg = "to main: " .. targetMain.Name
 
-        -- If we're far out in the Forest while main is in Base/Lobby, use official Travel("Base")
+        -- If we are in the Forest while main is in Base/Lobby, MUST Travel("Base") safely first
         local mHrp = targetMain.Character and targetMain.Character:FindFirstChild("HumanoidRootPart")
         local myPos = AC.pos()
-        if mHrp and myPos and myPos.X > 110 and mHrp.Position.X < 95 then
-            AC.travel("Base")
+        local hx = AC.homePos()
+        if mHrp and myPos and myPos.X >= hx - 5 and mHrp.Position.X < hx then
+            if not AC.ensureInBase() then
+                TRD.cooldownUntil[targetMain.UserId] = os.clock() + 4
+                return
+            end
         end
 
         if not TRD.walkToPlayer(targetMain, 10, 40) then
@@ -2537,9 +2541,9 @@ function AC.walkToChoco(targetX, targetZ, budget)
         return AC.preempt() or AC.curtain()
     end
 
-    -- Unless target is on the same lane right next to us, ALWAYS walk straight onto
+    -- Unless target is literally right next to us (<= 18 studs), ALWAYS walk straight onto
     -- the center road (Z = hz) FIRST before turning toward another tree/zone.
-    local sameLocalSpot = math.abs(targetX - last.X) <= 32 and math.abs(tz - last.Z) <= 24
+    local sameLocalSpot = math.abs(targetX - last.X) <= 18 and math.abs(tz - last.Z) <= 18
     if not sameLocalSpot then
         if not AC.alignToRoad(hz, 5, 6, stopWalk) then
             -- If curtain closed or preempted, bail cleanly; otherwise keep going on road
@@ -2688,19 +2692,40 @@ end
 
 function AC.travel(dest)
     if not AC.travelRemote then return false end
-    local waitCd = (AC.lastTravelAt or 0) + 1.35 - os.clock()
-    if waitCd > 0 then task.wait(waitCd) end
-    local before = AC.pos()
-    pcall(function() AC.travelRemote:FireServer(dest) end)
-    AC.lastTravelAt = os.clock()
-    local t0 = os.clock()
-    repeat
-        task.wait(0.05)
-        local p = AC.pos()
-        if p and before and (p - before).Magnitude > 20 then break end
-    until os.clock() - t0 > 2.2
-    task.wait(0.1)
-    return true
+    if dest == "Base" and LP:GetAttribute("CarriedFruit") ~= nil then return false end
+    local hx = AC.homePos()
+    local function atDest(p)
+        if not p then return false end
+        if dest == "Base" then return p.X < hx - 5 end
+        if dest == "Trees" then return p.X >= hx - 35 and p.X <= hx + 20 end
+        return false
+    end
+    for attempt = 1, 2 do
+        local waitCd = (AC.lastTravelAt or 0) + 2.1 - os.clock()
+        if waitCd > 0 then task.wait(waitCd) end
+        local before = AC.pos()
+        pcall(function() AC.travelRemote:FireServer(dest) end)
+        AC.lastTravelAt = os.clock()
+        local t0 = os.clock()
+        repeat
+            task.wait(0.06)
+            local p = AC.pos()
+            if atDest(p) or (p and before and (p - before).Magnitude > 20) then break end
+        until os.clock() - t0 > 2.2
+        task.wait(0.1)
+        if atDest(AC.pos()) then return true end
+        if attempt == 1 and dest == "Base" and LP:GetAttribute("CarriedFruit") ~= nil then
+            return false
+        end
+    end
+    return atDest(AC.pos())
+end
+
+function AC.ensureInBase()
+    local hx = AC.homePos()
+    local p = AC.pos()
+    if p and p.X < hx - 5 then return true end
+    return AC.travel("Base")
 end
 
 -- Straight return along center road (Z = hz ~ 0) across ForestCurtain until deposited,
@@ -2822,10 +2847,13 @@ function AC.waitAtFarmCurtain(mz)
 
         -- Stay on center road Z = hz BEFORE walking toward gatePos (never cut diagonally into side walls/HolidayGoblin)
         local gatePos = Vector3.new(hx - 6, me.Y, hz)
-        if math.abs(me.Z - hz) > 6 then
+        if math.abs(me.Z - hz) > 5 then
             local h = AC.hum()
             if h then h:MoveTo(Vector3.new(me.X, me.Y, hz)) end
-        elseif math.abs(me.X - gatePos.X) > 4 or me.X > hx + 2 then
+        elseif me.X > hx + 2 then
+            local h = AC.hum()
+            if h then h:MoveTo(Vector3.new(math.max(gatePos.X, me.X - 45), me.Y, hz)) end
+        elseif math.abs(me.X - gatePos.X) > 4 then
             local h = AC.hum()
             if h then h:MoveTo(gatePos) end
         end
@@ -2853,10 +2881,14 @@ end
 function AC.gotoTrainPad()
     AC.disarmAxe()
     if LP:GetAttribute("Training") == true then return true end
+    local hx = AC.homePos()
     local world = AC.ownPadWorld()
     local me = AC.pos()
-    if (not world) or (me and (me - world).Magnitude > 60) then
-        AC.travel("Base")
+    if (not world) or (me and (me.X >= hx - 5 or (me - world).Magnitude > 60)) then
+        if not AC.ensureInBase() then
+            AC.msg = "train: belum di Base"
+            return false
+        end
         world = AC.ownPadWorld()
     end
     if not world then AC.msg = "train: plot belum ter-stream"; return false end
