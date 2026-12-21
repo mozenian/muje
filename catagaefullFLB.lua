@@ -12,6 +12,7 @@
 --   * Auto Garden (unlock Garden + Fertilizer Lv1 once, plant Quantum Berry < 100Ud, swap at >= 100Ud)
 --   * Auto Trade (accept QB & optional Points, cancel non-QB; auto-send Pcoin & Chocolate ONLY to keekeekitty6 / Ikelforhair)
 --   * Auto Tutorial (from chop_autotutorial.lua, runs ONLY when TutorialStep ~= nil under unified task scheduler)
+--   * Anti-Collision Bot Hop (keeps footlessbird* bots out of the same server via deterministic tie-break)
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -23,6 +24,7 @@ local VirtualUser = game:GetService("VirtualUser")
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local PathfindingService = game:GetService("PathfindingService")
+local TeleportService = game:GetService("TeleportService")
 
 local LP = Players.LocalPlayer
 if not LP then
@@ -58,6 +60,7 @@ local S = {
     tradePoints = true,   -- default ON: also accept Points-only trades (merged with chop_autotrade_points)
     autoSendMain = true,  -- default ON: send TimePoints + Chocolate ONLY to whitelisted main accounts
     autoTutorial = true,  -- default ON: complete tutorial automatically ONLY when TutorialStep ~= nil
+    avoidSameBot = true,  -- default ON: hop server if another footlessbird* bot is in the same server
     fpsBoost = true,      -- default ON: reduce shadows/particles/post-effects for higher FPS
     antiAfk = true,       -- default ON: multi-layer Anti-AFK (Idled + UIS InputBegan for AfkHopClient)
 }
@@ -67,7 +70,7 @@ local PERSIST = {
     "espOn", "deepScan", "monitor", "autoChoco", "pickupFruit",
     "antiHit", "risk", "autoTrails", "autoMounts", "autoTrainUp",
     "autoGarden", "autoTrade", "tradePoints", "autoSendMain", "autoTutorial",
-    "fpsBoost", "antiAfk",
+    "avoidSameBot", "fpsBoost", "antiAfk",
 }
 
 local function saveCfg()
@@ -1686,7 +1689,7 @@ end
 -- ===== Server Monitor (webhook reporter for Nebula/Astral/Divine/Glitched/1000%) =====
 local MON = {
     WEBHOOK = "https://discord.com/api/webhooks/1584474455311261807/mRc78eFWJxp4ho0EFdxE1DR66kClXeeDmNYJ_JsrD9DvIIIAhFBHJFq_ChldGQaa0GJh",
-    STAFF_ROLE_ID = "1583438268308000868",
+    STAFF_ROLE_ID = "1584689018275106816",
     TARGET_MUT = { Astral = true, Divine = true, Glitched = true, Nebula = true },
     TARGET_LIST = { "Astral", "Divine", "Glitched", "Nebula" },
     GIANT_MIN = 1000,
@@ -2084,7 +2087,7 @@ pcall(function()
 end)
 if not gui.Parent then gui.Parent = game:GetService("CoreGui") end
 
-local PANEL_H = 624
+local PANEL_H = 653
 local main = mk("Frame", {
     Size = UDim2.fromOffset(240, PANEL_H),
     Position = UDim2.new(0, 20, 0, 20),
@@ -2200,12 +2203,13 @@ AC.bTrade = rowBtn(389)
 AC.bTradePts = rowBtn(418)
 AC.bSendMain = rowBtn(447)
 AC.bTutorial = rowBtn(476)
-AC.bFps = rowBtn(505)
-AC.bAntiAfk = rowBtn(534)
+AC.bAvoidBot = rowBtn(505)
+AC.bFps = rowBtn(534)
+AC.bAntiAfk = rowBtn(563)
 
 local status = mk("TextLabel", {
     Size = UDim2.new(1, -20, 0, 52),
-    Position = UDim2.fromOffset(10, 564),
+    Position = UDim2.fromOffset(10, 593),
     BackgroundColor3 = Color3.fromRGB(16, 14, 12),
     BorderSizePixel = 0,
     Text = "",
@@ -2254,6 +2258,8 @@ local function refresh()
     AC.bSendMain.BackgroundColor3 = S.autoSendMain and Color3.fromRGB(46, 112, 74) or Color3.fromRGB(58, 48, 42)
     AC.bTutorial.Text = "Auto Tutorial: " .. (S.autoTutorial and "ON" or "OFF")
     AC.bTutorial.BackgroundColor3 = tcolor(S.autoTutorial)
+    AC.bAvoidBot.Text = "Avoid Same Bot: " .. (S.avoidSameBot and "ON" or "OFF")
+    AC.bAvoidBot.BackgroundColor3 = S.avoidSameBot and Color3.fromRGB(46, 112, 74) or Color3.fromRGB(58, 48, 42)
     AC.bFps.Text = "FPS Boost: " .. (S.fpsBoost and "ON" or "OFF")
     AC.bFps.BackgroundColor3 = tcolor(S.fpsBoost)
     AC.bAntiAfk.Text = "Anti-AFK (safe): " .. (S.antiAfk and "ON" or "OFF")
@@ -2263,7 +2269,8 @@ local function refresh()
     for _ in pairs(cache) do nc = nc + 1 end
     local chocAttr = LP:GetAttribute("Chocolate") or 0
     local tlvl = LP:GetAttribute("TrainingLevel") or 1
-    local line2 = TUT.isNeeded() and ("Tutorial: " .. (TUT.msg ~= "" and TUT.msg or tostring(TUT.step())))
+    local line2 = (AVOID and AVOID.msg ~= "" and AVOID.msg)
+        or (TUT.isNeeded() and ("Tutorial: " .. (TUT.msg ~= "" and TUT.msg or tostring(TUT.step()))))
         or (TRD.busy() and ("Trade: " .. (TRD.msg ~= "" and TRD.msg or "busy")))
         or (AC.msg ~= "" and ("Auto: " .. AC.msg))
         or (TRD.msg ~= "" and ("Trade: " .. TRD.msg))
@@ -2292,6 +2299,7 @@ AC.bTutorial.MouseButton1Click:Connect(function()
     saveCfg()
     refresh()
 end)
+AC.bAvoidBot.MouseButton1Click:Connect(function() S.avoidSameBot = not S.avoidSameBot; saveCfg(); refresh() end)
 AC.bFps.MouseButton1Click:Connect(function()
     S.fpsBoost = not S.fpsBoost
     FPS.apply(S.fpsBoost)
@@ -2332,6 +2340,8 @@ btnClose.MouseButton1Click:Connect(function()
     if vpConn then vpConn:Disconnect() end
     if camConn then camConn:Disconnect() end
     if TRD.conn then TRD.conn:Disconnect() end
+    if AVOID and AVOID.failConn then AVOID.failConn:Disconnect() end
+    if AVOID and AVOID.joinConn then AVOID.joinConn:Disconnect() end
     markerGui:Destroy()
     gui:Destroy()
 end)
@@ -2452,7 +2462,7 @@ function AC.disarmAxe()
 end
 
 function AC.preempt()
-    return (not alive) or (not S.autoChoco) or TUT.isNeeded() or TRD.busy() or TRD.shouldSendMain()
+    return (not alive) or (not S.autoChoco) or TUT.isNeeded() or TRD.busy() or TRD.shouldSendMain() or (AVOID and AVOID.hopping)
 end
 
 function AC.maxXForZone(mz)
@@ -3017,10 +3027,205 @@ function AC.chocoCycle()
     if not okRun then error(errRun) end
 end
 
+-- ===== Same-Server Bot Avoidance (footlessbird*) =====
+-- Two footlessbird* bots must NEVER stay in the same server.
+-- Deterministic tie-break: when two bots meet, ONLY the one with the higher UserId
+-- (never the smaller UserId) leaves for a quiet server, preventing both from
+-- hopping out at once or hopping into the same server together.
+local AVOID = {
+    PREFIX = "footlessbird",
+    HOP_MAX = 7,
+    TRY_LIMIT = 6,
+    FALLBACK_MAX = 2,
+    HOP_TIMEOUT = 25,
+    hopping = false,
+    msg = "",
+    list = nil,
+    idx = 0,
+    fallbacks = 0,
+    hopStart = 0,
+    lastAttempt = -1e9,
+}
+
+function AVOID.isBotName(name)
+    if type(name) ~= "string" then return false end
+    -- Nama bot: "footlessbird" + huruf/angka acak (mis. footlessbirdaowk599).
+    -- Dinormalisasi dulu supaya beda huruf besar/kecil atau garis bawah tetap kena.
+    local low = string.lower(name)
+    low = string.gsub(low, "[^%w]", "")
+    return string.sub(low, 1, #AVOID.PREFIX) == AVOID.PREFIX
+end
+
+function AVOID.siblingToAvoid()
+    if not S.avoidSameBot or TRD.isSelfMain then return nil end
+    if not AVOID.isBotName(LP.Name) then return nil end
+    local myId = LP.UserId
+    local myLow = string.lower(LP.Name)
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP and AVOID.isBotName(p.Name) then
+            -- Higher UserId yields and hops; smaller UserId stays put and farms.
+            if (p.UserId < myId) or (p.UserId == myId and string.lower(p.Name) < myLow) then
+                return p
+            end
+        end
+    end
+    return nil
+end
+
+function AVOID.hopAttempt()
+    if not alive or not AVOID.hopping then return end
+    AVOID.idx = AVOID.idx + 1
+    if not AVOID.list or AVOID.idx > #AVOID.list or AVOID.idx > AVOID.TRY_LIMIT then
+        if AVOID.fallbacks >= AVOID.FALLBACK_MAX then
+            -- Jangan retry teleport tanpa akhir kalau semua server gagal: lepas kunci
+            -- supaya bot tetap farm dan pengecekan berkala mencoba lagi nanti.
+            AVOID.hopping = false
+            AVOID.msg = ""
+            AVOID.lastAttempt = os.clock()
+            return
+        end
+        AVOID.fallbacks = AVOID.fallbacks + 1
+        AVOID.msg = "bot sama -> fallback server"
+        local ok = pcall(function() TeleportService:Teleport(game.PlaceId, LP) end)
+        if not ok then
+            AVOID.hopping = false
+            AVOID.msg = ""
+            AVOID.lastAttempt = os.clock()
+        end
+        return
+    end
+    AVOID.msg = ("bot sama -> hop (%d/%d)"):format(AVOID.idx, math.min(#AVOID.list, AVOID.TRY_LIMIT))
+    local ok = pcall(function()
+        TeleportService:TeleportToPlaceInstance(game.PlaceId, AVOID.list[AVOID.idx], LP)
+    end)
+    if not ok then
+        task.wait(0.4)
+        AVOID.hopAttempt()
+    end
+end
+
+AVOID.failConn = TeleportService.TeleportInitFailed:Connect(function(plr)
+    if plr ~= LP or not AVOID.hopping then return end
+    task.wait(0.6)
+    AVOID.hopAttempt()
+end)
+
+function AVOID.startHop(siblingName)
+    if not alive or AVOID.hopping then return end
+    -- Throttle hanya berlaku setelah ada percobaan; lastAttempt awal -1e9 agar
+    -- hop pertama di detik-detik awal tidak ikut tertahan.
+    if os.clock() - AVOID.lastAttempt < 6 then return end
+    AVOID.hopping = true
+    AVOID.hopStart = os.clock()
+    AVOID.fallbacks = 0
+    AVOID.lastAttempt = os.clock()
+    AVOID.msg = "ada " .. tostring(siblingName) .. " -> cari server"
+    task.spawn(function()
+        local placeId, jobId = game.PlaceId, game.JobId
+        local reqFn = (syn and syn.request) or (http and http.request) or http_request or request
+            or (fluxus and fluxus.request)
+        local candidates, cursor, pages = {}, "", 0
+        repeat
+            if not alive or not S.avoidSameBot then AVOID.hopping = false; AVOID.msg = ""; return end
+            local url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100"):format(placeId)
+            if cursor ~= "" then url = url .. "&cursor=" .. cursor end
+            local body, httpStatus
+            if reqFn then
+                local ok, res = pcall(reqFn, { Url = url, Method = "GET" })
+                if ok and type(res) == "table" then
+                    httpStatus = res.StatusCode or res.status_code
+                    body = res.Body or res.body
+                end
+            end
+            if not body then
+                local ok, r = pcall(function() return game:HttpGet(url) end)
+                if ok then body = r end
+            end
+            if httpStatus == 429 then task.wait(3 + math.random() * 3) end
+            if type(body) == "string" then
+                local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
+                if ok and type(data) == "table" then
+                    local reachedHigh = false
+                    for _, s in ipairs(data.data or {}) do
+                        if type(s.playing) == "number" and type(s.maxPlayers) == "number" and s.id ~= jobId then
+                            if s.playing < AVOID.HOP_MAX and s.playing < s.maxPlayers then
+                                candidates[#candidates + 1] = s.id
+                            elseif s.playing >= AVOID.HOP_MAX then
+                                reachedHigh = true
+                            end
+                        end
+                    end
+                    cursor = reachedHigh and "" or (data.nextPageCursor or "")
+                else
+                    cursor = ""
+                end
+            else
+                cursor = ""
+            end
+            pages = pages + 1
+        until cursor == "" or pages >= 6 or #candidates >= 60
+
+        if #candidates == 0 then
+            AVOID.msg = "bot sama -> random server"
+            local ok = pcall(function() TeleportService:Teleport(placeId, LP) end)
+            if not ok then
+                AVOID.hopping = false
+                AVOID.msg = ""
+            end
+            return
+        end
+
+        for i = #candidates, 2, -1 do
+            local j = math.random(1, i)
+            candidates[i], candidates[j] = candidates[j], candidates[i]
+        end
+        AVOID.list, AVOID.idx = candidates, 0
+        AVOID.hopAttempt()
+    end)
+end
+
+function AVOID.checkNow()
+    if not alive or not S.avoidSameBot then return end
+    if AVOID.hopping then
+        -- Teleport bisa gagal diam-diam tanpa memicu TeleportInitFailed. Kalau
+        -- masih di server yang sama setelah HOP_TIMEOUT, lepas kunci supaya bot
+        -- tidak berhenti farm selamanya.
+        if os.clock() - AVOID.hopStart > AVOID.HOP_TIMEOUT then
+            AVOID.hopping = false
+            AVOID.msg = ""
+            AVOID.lastAttempt = -1e9
+        else
+            return
+        end
+    end
+    if TRD.busy() then return end -- never abandon an active/sending trade mid-dialog
+    local sib = AVOID.siblingToAvoid()
+    if sib then
+        AVOID.startHop(sib.Name)
+    end
+end
+
+AVOID.joinConn = Players.PlayerAdded:Connect(function(p)
+    if alive and S.avoidSameBot and AVOID.isBotName(p.Name) then
+        task.delay(0.5, AVOID.checkNow)
+    end
+end)
+
+task.spawn(function()
+    task.wait(1.5)
+    while alive and gui.Parent do
+        pcall(AVOID.checkNow)
+        task.wait(4)
+    end
+end)
+
 -- ===== Unified Character Scheduler (STRICTLY 1 task moves the character at a time; zero collision) =====
 task.spawn(function()
     while alive and gui.Parent do
-        if not (AC.char() and AC.hrp() and AC.hum()) then
+        if AVOID.hopping then
+            AC.disarmAxe()
+            task.wait(0.4)
+        elseif not (AC.char() and AC.hrp() and AC.hum()) then
             task.wait(0.25)
         elseif TUT.isNeeded() then
             -- Priority 1: Auto Tutorial (only if TutorialStep ~= nil)
