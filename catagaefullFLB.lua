@@ -1836,9 +1836,13 @@ end
 
 function MON.onSweep(found)
     if not S.monitor then return end
-    local closed = AC.curtain()
-    if closed and not MON.lastClosed then MON.reported = {} end
-    MON.lastClosed = closed
+    -- Jangan reset `reported` saat tirai tutup/reset. Dulu di sini ada
+    -- `if closed and not MON.lastClosed then MON.reported = {} end`, akibatnya
+    -- pohon target yang masih berdiri sebelum reset memicu alert KEDUA untuk
+    -- server (JobId) yang sama, cuma beda status "Reset" (1:01 -> sedang reset).
+    -- Satu target = satu alert per sesi script; kalau mau alert ulang di server
+    -- yang sama, reload script-nya.
+    MON.lastClosed = AC.curtain()
 
     MON.sweeps = MON.sweeps + 1
     local baru, baruIds = {}, {}
