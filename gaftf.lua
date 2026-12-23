@@ -64,6 +64,10 @@ local S = {
     fpsBoost   = true,        -- setting ringan bawaan game (Potato + sembunyikan plot/efek + mute)
                               -- + quality Roblox serendah mungkin. TANPA hapus instance (biar NPC/
                               -- toko/HRP tak rusak — pelajaran dari boost game lain).
+    autoRedeem = true,        -- redeem semua code di daftar saat start (server tolak yg invalid/expired)
+    -- Codes:InvokeServer(code) -> {ok,message}. TAMBAH code baru di sini saat rilis.
+    -- Valid per 2026-12-23: 100MEMBERS/500MEMBERS/TRIALS/1000MEMBERS (server yg validasi).
+    codes      = { "100MEMBERS", "500MEMBERS", "TRIALS", "1000MEMBERS" },
     autoStat   = true,        -- belanja PointsStats otomatis ke statTargets (seimbang)
     statTargets= { "Combat", "Fruit", "Defense" }, -- fokus: DPS punch + DPS jurus + survive
 }
@@ -312,6 +316,43 @@ local function restoreFps()
     for e, v in pairs(fpsOrig.fx) do pcall(function() e.Enabled = v end) end
 end
 
+-- ===== AUTO REDEEM CODE =====
+-- Codes:InvokeServer(code) -> {ok=bool, message=str}. ok=true berhasil. Server punya cooldown
+-- ("Please wait a moment...") -> ulang. Jeda 2,5 dtk antar-code TERUKUR cukup hindari rate limit.
+-- Code invalid/expired ditolak aman (tak error). Jalan sekali per sesi; bisa dipicu ulang manual.
+local redeemRunning = false
+local redeemStatus  = "Redeem Codes"
+local function redeemAll()
+    if redeemRunning then return end
+    redeemRunning = true
+    local cr = FruitSystem:FindFirstChild("Remotes") and FruitSystem.Remotes:FindFirstChild("Codes")
+    local baru, total = 0, #S.codes
+    if cr then
+        for _, code in ipairs(S.codes) do
+            if not H.alive then break end
+            local tries = 0
+            while tries < 5 and H.alive do
+                tries = tries + 1
+                local ok, res = pcall(function() return cr:InvokeServer(code) end)
+                local msg = (ok and type(res) == "table" and res.message) or ""
+                local good = (ok and type(res) == "table" and res.ok) == true
+                local low = tostring(msg):lower()
+                if low:find("wait") or low:find("moment") then
+                    task.wait(2.5) -- kena cooldown server, tunggu & ulang
+                else
+                    if good then baru = baru + 1; log("code OK " .. code) end
+                    break
+                end
+            end
+            task.wait(2.5) -- jeda antar-code
+        end
+    end
+    redeemStatus = string.format("Redeem: +%d/%d", baru, total)
+    log(redeemStatus)
+    redeemRunning = false
+    return baru, total
+end
+
 -- ===== serang satu siklus =====
 local function attackOnce()
     if not inArena() then
@@ -383,6 +424,9 @@ task.spawn(function()
     end
 end)
 
+-- Auto redeem semua code sekali saat start (non-blok; tak ganggu farming)
+if S.autoRedeem then task.spawn(redeemAll) end
+
 -- ===== loop utama =====
 task.spawn(function()
     while H.alive do
@@ -432,7 +476,7 @@ local function mk(class, props, parent)
 end
 
 local panel = mk("Frame", {
-    Size = UDim2.fromOffset(234, 352), Position = UDim2.fromScale(0.012, 0.24),
+    Size = UDim2.fromOffset(234, 382), Position = UDim2.fromScale(0.012, 0.24),
     BackgroundColor3 = Color3.fromRGB(18, 20, 28), BorderSizePixel = 0, Active = true, Draggable = true,
 }, gui)
 mk("UICorner", { CornerRadius = UDim.new(0, 10) }, panel)
@@ -458,18 +502,19 @@ local bFps    = wideBtn(96, "")
 local bFly    = wideBtn(126, "")
 local bMoves  = wideBtn(156, "")
 local bStat   = wideBtn(186, "")
-local bFloorD = mk("TextButton", { Size = UDim2.fromOffset(30, 26), Position = UDim2.fromOffset(8, 216),
+local bRedeem = wideBtn(216, "Redeem Codes") -- klik = redeem ulang semua code sekarang
+local bFloorD = mk("TextButton", { Size = UDim2.fromOffset(30, 26), Position = UDim2.fromOffset(8, 246),
     BackgroundColor3 = Color3.fromRGB(60, 60, 70), BorderSizePixel = 0, Font = Enum.Font.GothamBold,
     Text = "-", TextColor3 = Color3.fromRGB(235, 235, 240), TextSize = 16 }, panel)
-local bFloor  = mk("TextButton", { Size = UDim2.new(1, -16 - 64, 0, 26), Position = UDim2.fromOffset(42, 216),
+local bFloor  = mk("TextButton", { Size = UDim2.new(1, -16 - 64, 0, 26), Position = UDim2.fromOffset(42, 246),
     BackgroundColor3 = Color3.fromRGB(45, 48, 58), BorderSizePixel = 0, Font = Enum.Font.GothamSemibold,
     Text = "", TextColor3 = Color3.fromRGB(235, 235, 240), TextSize = 12 }, panel)
-local bFloorU = mk("TextButton", { Size = UDim2.fromOffset(30, 26), Position = UDim2.new(1, -38, 0, 216),
+local bFloorU = mk("TextButton", { Size = UDim2.fromOffset(30, 26), Position = UDim2.new(1, -38, 0, 246),
     BackgroundColor3 = Color3.fromRGB(60, 60, 70), BorderSizePixel = 0, Font = Enum.Font.GothamBold,
     Text = "+", TextColor3 = Color3.fromRGB(235, 235, 240), TextSize = 16 }, panel)
 
 local status = mk("TextLabel", {
-    Size = UDim2.new(1, -16, 0, 96), Position = UDim2.fromOffset(8, 248), BackgroundColor3 = Color3.fromRGB(12, 13, 18),
+    Size = UDim2.new(1, -16, 0, 96), Position = UDim2.fromOffset(8, 278), BackgroundColor3 = Color3.fromRGB(12, 13, 18),
     BorderSizePixel = 0, Font = Enum.Font.Code, Text = "", TextColor3 = Color3.fromRGB(180, 230, 255),
     TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true,
 }, panel)
@@ -485,6 +530,7 @@ local function refreshBtns()
     bFly.BackgroundColor3 = tcolor(S.fly and not S.godmode)
     bMoves.Text = "Pakai Jurus: " .. (S.useMoves and "ON" or "OFF"); bMoves.BackgroundColor3 = tcolor(S.useMoves)
     bStat.Text  = "Auto Stat (C/F/D): " .. (S.autoStat and "ON" or "OFF"); bStat.BackgroundColor3 = tcolor(S.autoStat)
+    bRedeem.Text = redeemRunning and "Redeem... (tunggu)" or redeemStatus
     bFloor.Text = S.manualFloor and ("Floor: " .. S.manualFloor) or ("Floor: Auto (" .. highestStart() .. ")")
 end
 bAuto.MouseButton1Click:Connect(function() S.auto = not S.auto; refreshBtns() end)
@@ -504,6 +550,7 @@ bStat.MouseButton1Click:Connect(function()
     S.autoStat = not S.autoStat; refreshBtns()
     if S.autoStat then task.spawn(autoStat) end
 end)
+bRedeem.MouseButton1Click:Connect(function() task.spawn(redeemAll) end) -- redeem ulang manual
 bFloor.MouseButton1Click:Connect(function() S.manualFloor = nil; refreshBtns() end) -- klik tengah = balik Auto
 bFloorD.MouseButton1Click:Connect(function()
     local base = S.manualFloor or highestStart(); S.manualFloor = math.max(1, base - 5); refreshBtns()
