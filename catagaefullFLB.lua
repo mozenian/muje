@@ -1489,8 +1489,15 @@ function MON.onSweep(found)
     MON.sweeps = MON.sweeps + 1
     local baru, baruIds = {}, {}
     for id, data in pairs(found) do
-        if not MON.reported[id] then
-            MON.reported[id] = true
+        -- Dedup di-key per (tree + mutasi + size), BUKAN tree-id saja. Akun monitor AFK
+        -- diam di satu server (tak hop/reload) -> `reported` tak pernah bersih. Tiap tree
+        -- re-roll mutasi ~300 dtk dengan id sama; kalau key cuma tree-id, rare BARU di
+        -- tree yang pernah dilapor ikut terbungkam selamanya -> alert mengering jadi ~0
+        -- semalaman. Signature: fruit rare yang SAMA tetap satu alert (tak dobel saat
+        -- status tirai berganti), tapi re-roll jadi rare BERBEDA = alert lagi.
+        local sig = tostring(data.mut) .. "|" .. tostring(data.giant or 0)
+        if MON.reported[id] ~= sig then
+            MON.reported[id] = sig
             baru[#baru + 1] = data
             baruIds[#baruIds + 1] = id
         end
