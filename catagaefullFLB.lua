@@ -9,10 +9,9 @@
 --   * Risk (phase tree/wall obstacles) & Anti-hit (swerve) ON by default
 --   * FPS Boost toggle + Multi-layer Anti-AFK (beats Roblox Idled + game AfkHopClient)
 --   * Server Monitor Webhook (Nebula/Astral/Divine/Glitched/1000% -> Discord webhook)
---   * Auto Garden (unlock Garden + Fertilizer Lv1 once, plant Quantum Berry < 100Ud, swap at >= 100Ud)
 --   * Auto Trade (accept QB & optional Points, cancel non-QB; auto-send Pcoin & Chocolate ONLY to keekeekitty6 / Ikelforhair)
 --   * Auto Tutorial (from chop_autotutorial.lua, runs ONLY when TutorialStep ~= nil under unified task scheduler)
---   * Anti-Collision Bot Hop (keeps footlessbird* bots out of the same server via deterministic tie-break)
+--   * Anti-Collision Bot Hop (keeps same-fleet bots out of the same server via deterministic tie-break)
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -48,28 +47,28 @@ local S = {
     espOn = true,
     deepScan = true,
     monitor = true,       -- default ON: chop_server_monitor webhook (Nebula/Astral/Divine/Glitched/1000%)
-    autoChoco = true,     -- default ON (per user screenshot)
+    autoChoco = false,    -- default OFF: akun monitor, diam (tidak auto nebang coklat)
     pickupFruit = false,  -- default OFF (per user screenshot)
     antiHit = true,       -- default ON: swerve around nearby players
     risk = true,          -- default ON: phase through tree/wall obstacles
+    noclip = true,        -- default ON: full character noclip (dekorasi sering bikin nyangkut, bukan cuma tree/wall)
     autoTrails = true,    -- default ON: auto buy & equip better speed trails
     autoMounts = true,    -- default ON: auto buy rotating shop cash mounts & equip best
     autoTrainUp = true,   -- default ON: auto upgrade training pad level
-    autoGarden = true,    -- default ON: unlock Garden+Fertilizer once, plant QB <100Ud, swap >=100Ud
     autoTrade = true,     -- default ON: accept trade, wait, cancel non-QB, ready on QB
     tradePoints = true,   -- default ON: also accept Points-only trades (merged with chop_autotrade_points)
     autoSendMain = true,  -- default ON: send TimePoints + Chocolate ONLY to whitelisted main accounts
     autoTutorial = true,  -- default ON: complete tutorial automatically ONLY when TutorialStep ~= nil
-    avoidSameBot = true,  -- default ON: hop server if another footlessbird* bot is in the same server
+    avoidSameBot = true,  -- default ON: hop server if another same-fleet bot is in the same server
     fpsBoost = true,      -- default ON: reduce shadows/particles/post-effects for higher FPS
     antiAfk = true,       -- default ON: multi-layer Anti-AFK (Idled + UIS InputBegan for AfkHopClient)
 }
 
 local CFG_FILE = "flb_choco_config_v3.json"
 local PERSIST = {
-    "espOn", "deepScan", "monitor", "autoChoco", "pickupFruit",
-    "antiHit", "risk", "autoTrails", "autoMounts", "autoTrainUp",
-    "autoGarden", "autoTrade", "tradePoints", "autoSendMain", "autoTutorial",
+    "espOn", "deepScan", "monitor", "pickupFruit",
+    "antiHit", "risk", "noclip", "autoTrails", "autoMounts", "autoTrainUp",
+    "autoTrade", "tradePoints", "autoSendMain", "autoTutorial",
     "avoidSameBot", "fpsBoost", "antiAfk",
 }
 
@@ -241,7 +240,6 @@ do
     AC.mountRemote = rem and rem:FindFirstChild("MountShop")
     AC.trainUpRemote = rem and rem:FindFirstChild("TrainUpgrade")
     AC.TreesInst = egg and egg:FindFirstChild("Trees")
-    AC.gardenRemote = rem and rem:FindFirstChild("Garden")
     AC.tradeRemote = rem and rem:FindFirstChild("Trade")
     local okZ, zMod = pcall(function() return require(egg.Zones) end)
     AC.Zones = okZ and zMod or nil
@@ -396,10 +394,7 @@ function AC.stepTrainUpgrade()
     end
 end
 
--- ===== Auto Garden (Unlock + Fertilizer Lv1 once + Quantum Berry < 100Ud) =====
-local GARDEN_XP_CAP = 1e38 -- 100 Ud (Undecillion = 10^36; 100 Ud = 10^38)
-local GARDEN_100UD_WEBHOOK = "https://discord.com/api/webhooks/1584667230367518901/esIemxmv6B9XewmTcNDusJpSrrbZ8xYicbi2QlcnYIk3Cq9bv8-TbuA-WN0qsN16W2Oa"
-
+-- ===== Webhook poster (dipakai Server Monitor lapor buah mutasi) =====
 function AC.postWebhook(url, payload)
     local req = (syn and syn.request) or (http and http.request) or http_request or request
         or (fluxus and fluxus.request)
@@ -412,359 +407,6 @@ function AC.postWebhook(url, payload)
     })
     local code = ok and res and (res.StatusCode or res.status_code)
     return code == 200 or code == 204
-end
-
-function AC.formatXP(xp)
-    if AC.Config and type(AC.Config.formatNumber) == "function" then
-        local ok, s = pcall(AC.Config.formatNumber, xp)
-        if ok and type(s) == "string" then return s end
-    end
-    return string.format("%.2e", xp or 0)
-end
-
-function AC.timePoints()
-    local tp = LP:GetAttribute("TimePoints")
-    return (type(tp) == "number" and tp == tp) and tp or 0
-end
-
-function AC.walkToPoint(targetPos, reach, budget, abortFn)
-    local h, p = AC.hum(), AC.pos()
-    if not (h and p) then return false end
-    local t0 = os.clock()
-    local last = p
-    local stuck = 0
-    while os.clock() - t0 < (budget or 10) do
-        if not alive or (abortFn and abortFn()) then return false end
-        p = AC.pos()
-        if not p then return false end
-        local dXZ = Vector3.new(targetPos.X - p.X, 0, targetPos.Z - p.Z).Magnitude
-        if dXZ <= (reach or 12) then return true end
-        h:MoveTo(Vector3.new(targetPos.X, p.Y, targetPos.Z))
-        task.wait(0.18)
-        p = AC.pos()
-        if not p then return false end
-        if (p - last).Magnitude < 0.7 then stuck = stuck + 1 else stuck = 0 end
-        last = p
-        if stuck >= 6 then return false end
-    end
-    p = AC.pos()
-    return p ~= nil and Vector3.new(targetPos.X - p.X, 0, targetPos.Z - p.Z).Magnitude <= (reach or 12) + 2
-end
-
-function AC.calcFruitXP(fruitName, mutStr, giantNum)
-    if not AC.Config then return 0 end
-    local okF, fInfo = pcall(AC.Config.fruit, fruitName)
-    local baseXP = (okF and type(fInfo) == "table" and tonumber(fInfo.XP)) or 0
-    if baseXP <= 0 then return 0 end
-    local okM, mul = pcall(AC.Config.fruitXPMultiplier, mutStr or "Normal")
-    local okG, gsc = pcall(AC.Config.giantScale, tonumber(giantNum) or 0)
-    return baseXP * ((okM and tonumber(mul)) or 1) * ((okG and tonumber(gsc)) or 1)
-end
-
-function AC.toolXP(tool)
-    local direct = tonumber(tool:GetAttribute("XP"))
-    if direct and direct > 0 then return direct end
-    local f = tostring(tool:GetAttribute("Fruit") or "")
-    local m = tostring(tool:GetAttribute("Mutation") or "Normal")
-    local g = tonumber(tool:GetAttribute("Giant")) or 0
-    return AC.calcFruitXP(f, m, g)
-end
-
-function AC.findEligibleQB()
-    local bestTool, bestXP
-    local function scanContainer(cont)
-        if not cont then return end
-        for _, t in ipairs(cont:GetChildren()) do
-            if t:IsA("Tool") and t:GetAttribute("Fruit") == "Quantum Berry" then
-                local xp = AC.toolXP(t)
-                if xp < GARDEN_XP_CAP and (not bestXP or xp < bestXP) then
-                    bestTool, bestXP = t, xp
-                end
-            end
-        end
-    end
-    scanContainer(LP.Character)
-    scanContainer(LP:FindFirstChild("Backpack"))
-    return bestTool, bestXP
-end
-
-function AC.gardenObject()
-    if not AC.Zones then return nil end
-    local ok, plot = pcall(AC.Zones.plotOf, LP)
-    if not (ok and plot) then return nil end
-    local base = plot:FindFirstChild("Base")
-    return base and base:FindFirstChild("Garden") or nil
-end
-
-function AC.parseGardenXP(g, fa, mutText)
-    local child = fa and fa:GetChildren()[1]
-    local shown = tostring(g:GetAttribute("Shown") or "")
-    local sFruit, sMut, sGiant = shown:match("^([^|]+)|([^|]*)|([^|]*)$")
-
-    local fruitAttr = g:GetAttribute("Fruit") or (child and child:GetAttribute("Fruit")) or sFruit
-    local mutAttr = g:GetAttribute("Mutation") or (child and child:GetAttribute("Mutation")) or (sMut ~= "" and sMut or nil)
-    local gAttr = tonumber(g:GetAttribute("Giant")) or (child and tonumber(child:GetAttribute("Giant"))) or tonumber(sGiant)
-    local xpAttr = tonumber(g:GetAttribute("XP")) or (child and tonumber(child:GetAttribute("XP")))
-
-    if xpAttr and xpAttr > 0 then
-        local fName = tostring(fruitAttr or "Quantum Berry")
-        return xpAttr, (fName == "Quantum Berry"), {
-            fruit = fName,
-            mut = tostring(mutAttr or "Normal"),
-            giant = gAttr or 0,
-            xp = xpAttr,
-            fmtXP = AC.formatXP(xpAttr),
-            shown = shown,
-        }
-    end
-    if type(fruitAttr) == "string" and fruitAttr ~= "" then
-        local mut = tostring(mutAttr or "Normal")
-        local giant = gAttr or 0
-        local xp = AC.calcFruitXP(fruitAttr, mut, giant)
-        return xp, (fruitAttr == "Quantum Berry"), {
-            fruit = fruitAttr,
-            mut = mut,
-            giant = giant,
-            xp = xp,
-            fmtXP = AC.formatXP(xp),
-            shown = shown,
-        }
-    end
-
-    -- Fallback: parse GardenInfo.Mutations rich text (assume Quantum Berry since we only plant QB)
-    local plain = tostring(mutText or ""):gsub("<[^>]+>", "")
-    local giantVal = tonumber(plain:match("Giant%s*%+(%d+)%%")) or 0
-    local foundMuts = {}
-    if AC.Config and AC.Config.Mutations then
-        for _, m in ipairs(AC.Config.Mutations) do
-            if type(m) == "table" and type(m.Name) == "string" and m.Name ~= "Normal" then
-                if string.find(plain, m.Name, 1, true) then
-                    foundMuts[#foundMuts + 1] = m.Name
-                end
-            end
-        end
-    end
-    local mutStr = #foundMuts > 0 and table.concat(foundMuts, "+") or "Normal"
-    local xp = AC.calcFruitXP("Quantum Berry", mutStr, giantVal)
-    return xp, true, {
-        fruit = "Quantum Berry",
-        mut = mutStr,
-        giant = giantVal,
-        xp = xp,
-        fmtXP = AC.formatXP(xp),
-        shown = shown,
-    }
-end
-
-function AC.notifyGarden100Ud(info)
-    if not info or (info.xp or 0) < GARDEN_XP_CAP then return false end
-    local key = (info.shown and info.shown ~= "")
-        and info.shown
-        or (tostring(info.fruit) .. "|" .. tostring(info.mut) .. "|" .. tostring(info.giant or 0))
-    if AC.gardenSentKey == key then return false end
-    AC.gardenSentKey = key
-
-    local uname = LP.Name
-    local dname = (LP.DisplayName and LP.DisplayName ~= "" and LP.DisplayName ~= uname)
-        and (uname .. " (" .. LP.DisplayName .. ")") or uname
-    local mutText = (info.mut and info.mut ~= "" and info.mut ~= "Normal") and info.mut or "Normal"
-    local sizeText = (info.giant and info.giant > 0) and ("+" .. tostring(info.giant) .. "%") or "Normal"
-    local payload = {
-        username = "Garden 100Ud Alert",
-        embeds = { {
-            title = "🌱 Buah Sudah Mencapai 100Ud+!",
-            color = 0xA855F7,
-            fields = {
-                { name = "Username", value = "`" .. dname .. "`", inline = true },
-                { name = "XP", value = "**" .. tostring(info.fmtXP or "100Ud+") .. "**", inline = true },
-                { name = "Buah", value = tostring(info.fruit or "Quantum Berry"), inline = true },
-                { name = "Mutasi", value = mutText, inline = true },
-                { name = "Size", value = sizeText, inline = true },
-                { name = "JobId", value = "`" .. tostring(game.JobId) .. "`", inline = false },
-            },
-            footer = { text = "Place " .. tostring(game.PlaceId) .. " · Auto Garden 100Ud" },
-        } },
-        allowed_mentions = { parse = {} },
-    }
-    task.spawn(AC.postWebhook, GARDEN_100UD_WEBHOOK, payload)
-    return true
-end
-
-function AC.checkGardenWebhook()
-    local g = AC.gardenObject()
-    if not g then return end
-    local gp = g:FindFirstChild("GardenPrompt", true)
-    local fa = g:FindFirstChild("FruitAnchor", true)
-    local gi = g:FindFirstChild("GardenInfo", true)
-    local mutLbl = gi and gi:FindFirstChild("Mutations")
-    local action = gp and gp.ActionText or ""
-    local shown = tostring(g:GetAttribute("Shown") or "")
-    local mutText = mutLbl and mutLbl.Text or ""
-    local isPlanted = (action ~= "Plant" and action ~= "")
-        or shown ~= ""
-        or (fa and #fa:GetChildren() > 0)
-        or (mutText ~= "" and mutText ~= "Plant a fruit")
-    if not isPlanted then
-        AC.gardenSentKey = nil
-        return
-    end
-    local plantedXP, _, info = AC.parseGardenXP(g, fa, mutText)
-    if plantedXP >= GARDEN_XP_CAP then
-        AC.notifyGarden100Ud(info)
-    else
-        AC.gardenSentKey = nil
-    end
-end
-
-function AC.stepGarden()
-    if not S.autoGarden or not AC.gardenRemote then return false end
-    if S.autoTutorial and LP:GetAttribute("TutorialStep") ~= nil then return false end
-    if AC.isTradeOpen and AC.isTradeOpen() then return false end
-    if AC.gardenCooldown and os.clock() < AC.gardenCooldown then return false end
-    local function gardenAbort()
-        return (not alive) or (not S.autoGarden)
-            or (S.autoTutorial and LP:GetAttribute("TutorialStep") ~= nil)
-            or (AC.isTradeOpen and AC.isTradeOpen())
-    end
-    local g = AC.gardenObject()
-    if not g then return false end
-
-    local ss = g:FindFirstChild("SignSpeed")
-    local sl = g:FindFirstChild("SignLuck")
-    local gp = g:FindFirstChild("GardenPrompt", true)
-    local fa = g:FindFirstChild("FruitAnchor", true)
-    local gi = g:FindFirstChild("GardenInfo", true)
-    local mutLbl = gi and gi:FindFirstChild("Mutations")
-    local tp = AC.timePoints()
-
-    -- 1) Unlock Garden once (SignSpeed Unlock == true, Level == 0)
-    if ss and ss:GetAttribute("Unlock") == true and ss:GetAttribute("Locked") ~= true then
-        local price = tonumber(ss:GetAttribute("Price")) or 50
-        if price >= 0 and tp >= price then
-            local board = ss:FindFirstChild("Board")
-            if board then
-                AC.gardenCooldown = os.clock() + 4
-                AC.disarmAxe()
-                AC.msg = "garden: unlock"
-                if AC.ensureInBase() then
-                    g = AC.gardenObject()
-                    ss = g and g:FindFirstChild("SignSpeed")
-                    board = ss and ss:FindFirstChild("Board")
-                    if board and AC.walkToPoint(board.Position, 20, 10, gardenAbort) then
-                        pcall(function() AC.gardenRemote:InvokeServer("HoldBegin", "Unlock", 1) end)
-                        task.wait(1.05)
-                        local ok, res = pcall(function() return AC.gardenRemote:InvokeServer("Unlock", "Speed", 1) end)
-                        if ok and res then AC.shopMsg = "Garden Unlocked!" end
-                        task.wait(0.3)
-                    end
-                end
-                return true
-            end
-        end
-        return false -- cannot plant before Garden is unlocked
-    end
-
-    -- 2) Unlock/Buy Fertilizer Lv 1 ONCE (SignLuck Locked == false, Level == 0)
-    if sl and sl:GetAttribute("Unlock") ~= true and sl:GetAttribute("Locked") ~= true then
-        local lvl = tonumber(sl:GetAttribute("Level")) or 0
-        local price = tonumber(sl:GetAttribute("Price")) or -1
-        if lvl == 0 and price >= 0 and tp >= price then
-            local board = sl:FindFirstChild("Board")
-            if board then
-                AC.gardenCooldown = os.clock() + 4
-                AC.disarmAxe()
-                AC.msg = "garden: buy fertilizer"
-                if AC.ensureInBase() then
-                    g = AC.gardenObject()
-                    sl = g and g:FindFirstChild("SignLuck")
-                    board = sl and sl:FindFirstChild("Board")
-                    if board and AC.walkToPoint(board.Position, 20, 10, gardenAbort) then
-                        pcall(function() AC.gardenRemote:InvokeServer("HoldBegin", "Luck", 1) end)
-                        task.wait(1.05)
-                        local ok, res = pcall(function() return AC.gardenRemote:InvokeServer("Upgrade", "Luck", 1) end)
-                        if ok and res then AC.shopMsg = "Fertilizer Lv1 bought!" end
-                        task.wait(0.3)
-                    end
-                end
-                return true
-            end
-        end
-    end
-
-    -- 3) Plant Quantum Berry (< 100Ud) / Swap out if >= 100Ud
-    if not (gp and gp:IsA("ProximityPrompt")) then return false end
-    local soil = gp.Parent
-    if not (soil and soil:IsA("BasePart")) then return false end
-
-    local action = gp.ActionText or ""
-    local shown = tostring(g:GetAttribute("Shown") or "")
-    local mutText = mutLbl and mutLbl.Text or ""
-    local isPlanted = (action ~= "Plant" and action ~= "")
-        or shown ~= ""
-        or (fa and #fa:GetChildren() > 0)
-        or (mutText ~= "" and mutText ~= "Plant a fruit")
-
-    if isPlanted then
-        local plantedXP, isQB, info = AC.parseGardenXP(g, fa, mutText)
-        if plantedXP >= GARDEN_XP_CAP then
-            AC.notifyGarden100Ud(info)
-        end
-        if (not isQB) or plantedXP >= GARDEN_XP_CAP then
-            AC.gardenCooldown = os.clock() + 4
-            AC.disarmAxe()
-            AC.msg = "garden: cabut (>=100Ud)"
-            if AC.ensureInBase() and AC.walkToPoint(soil.Position, 8, 10, gardenAbort) then
-                local h = AC.hum()
-                if h then h:UnequipTools() end
-                task.wait(0.15)
-                gp.Enabled = true
-                pcall(function() fireproximityprompt(gp) end)
-                AC.shopMsg = "Garden: cabut fruit (>=100Ud)"
-                task.wait(0.8)
-            end
-            -- After removing, check immediately if we have a new QB to plant
-            g = AC.gardenObject()
-            gp = g and g:FindFirstChild("GardenPrompt", true)
-            fa = g and g:FindFirstChild("FruitAnchor", true)
-            mutLbl = g and g:FindFirstChild("GardenInfo", true) and g:FindFirstChild("GardenInfo", true):FindFirstChild("Mutations")
-            action = gp and gp.ActionText or ""
-            shown = g and tostring(g:GetAttribute("Shown") or "") or ""
-            mutText = mutLbl and mutLbl.Text or ""
-            isPlanted = (action ~= "Plant" and action ~= "")
-                or shown ~= ""
-                or (fa and #fa:GetChildren() > 0)
-                or (mutText ~= "" and mutText ~= "Plant a fruit")
-            if isPlanted then return true end
-            AC.gardenSentKey = nil
-        else
-            AC.gardenSentKey = nil
-            return false
-        end
-    else
-        AC.gardenSentKey = nil
-    end
-
-    if not isPlanted then
-        local qbTool = AC.findEligibleQB()
-        if qbTool and gp:GetAttribute("Usable") == true then
-            AC.gardenCooldown = os.clock() + 4
-            AC.disarmAxe()
-            AC.msg = "garden: plant QB"
-            if AC.ensureInBase() and AC.walkToPoint(soil.Position, 8, 10, gardenAbort) then
-                local h = AC.hum()
-                if h and qbTool.Parent then
-                    pcall(function() h:EquipTool(qbTool) end)
-                    task.wait(0.2)
-                    gp.Enabled = true
-                    pcall(function() fireproximityprompt(gp) end)
-                    AC.shopMsg = "Garden: planted Quantum Berry"
-                    task.wait(0.6)
-                end
-            end
-            return true
-        end
-    end
-    return false
 end
 
 -- ===== Auto Trade (merged from chop_autotrade_points + Quantum Berry filter + Send Pcoin/Choco to Main) =====
@@ -2240,14 +1882,14 @@ mk("TextLabel", {
 AC.bTrails = rowBtn(273)
 AC.bMounts = rowBtn(302)
 AC.bTrainUp = rowBtn(331)
-AC.bGarden = rowBtn(360)
-AC.bTrade = rowBtn(389)
-AC.bTradePts = rowBtn(418)
-AC.bSendMain = rowBtn(447)
-AC.bTutorial = rowBtn(476)
-AC.bAvoidBot = rowBtn(505)
-AC.bFps = rowBtn(534)
-AC.bAntiAfk = rowBtn(563)
+AC.bTrade = rowBtn(360)
+AC.bTradePts = rowBtn(389)
+AC.bSendMain = rowBtn(418)
+AC.bTutorial = rowBtn(447)
+AC.bAvoidBot = rowBtn(476)
+AC.bFps = rowBtn(505)
+AC.bAntiAfk = rowBtn(534)
+AC.bNoclip = rowBtn(563)
 
 local status = mk("TextLabel", {
     Size = UDim2.new(1, -20, 0, 52),
@@ -2290,8 +1932,6 @@ local function refresh()
     AC.bMounts.BackgroundColor3 = tcolor(S.autoMounts)
     AC.bTrainUp.Text = "Auto Up Training: " .. (S.autoTrainUp and "ON" or "OFF")
     AC.bTrainUp.BackgroundColor3 = tcolor(S.autoTrainUp)
-    AC.bGarden.Text = "Auto Garden (QB): " .. (S.autoGarden and "ON" or "OFF")
-    AC.bGarden.BackgroundColor3 = tcolor(S.autoGarden)
     AC.bTrade.Text = "Auto Trade (QB): " .. (S.autoTrade and "ON" or "OFF")
     AC.bTrade.BackgroundColor3 = tcolor(S.autoTrade)
     AC.bTradePts.Text = "Trade + Points: " .. (S.tradePoints and "ON" or "OFF")
@@ -2306,6 +1946,8 @@ local function refresh()
     AC.bFps.BackgroundColor3 = tcolor(S.fpsBoost)
     AC.bAntiAfk.Text = "Anti-AFK (safe): " .. (S.antiAfk and "ON" or "OFF")
     AC.bAntiAfk.BackgroundColor3 = tcolor(S.antiAfk)
+    AC.bNoclip.Text = "Noclip (tembus): " .. (S.noclip and "ON" or "OFF")
+    AC.bNoclip.BackgroundColor3 = S.noclip and Color3.fromRGB(175, 55, 55) or Color3.fromRGB(72, 44, 44)
 
     local nc = 0
     for _ in pairs(cache) do nc = nc + 1 end
@@ -2331,7 +1973,6 @@ AC.bRisk.MouseButton1Click:Connect(function() S.risk = not S.risk; saveCfg(); re
 AC.bTrails.MouseButton1Click:Connect(function() S.autoTrails = not S.autoTrails; saveCfg(); refresh() end)
 AC.bMounts.MouseButton1Click:Connect(function() S.autoMounts = not S.autoMounts; saveCfg(); refresh() end)
 AC.bTrainUp.MouseButton1Click:Connect(function() S.autoTrainUp = not S.autoTrainUp; saveCfg(); refresh() end)
-AC.bGarden.MouseButton1Click:Connect(function() S.autoGarden = not S.autoGarden; saveCfg(); refresh() end)
 AC.bTrade.MouseButton1Click:Connect(function() S.autoTrade = not S.autoTrade; saveCfg(); refresh() end)
 AC.bTradePts.MouseButton1Click:Connect(function() S.tradePoints = not S.tradePoints; saveCfg(); refresh() end)
 AC.bSendMain.MouseButton1Click:Connect(function() S.autoSendMain = not S.autoSendMain; saveCfg(); refresh() end)
@@ -2349,6 +1990,7 @@ AC.bFps.MouseButton1Click:Connect(function()
     refresh()
 end)
 AC.bAntiAfk.MouseButton1Click:Connect(function() S.antiAfk = not S.antiAfk; saveCfg(); refresh() end)
+AC.bNoclip.MouseButton1Click:Connect(function() S.noclip = not S.noclip; saveCfg(); refresh() end)
 
 -- drag
 local dragging, dragStart, startPos
@@ -2395,14 +2037,13 @@ end)
 -- Apply FPS boost on startup if enabled
 if S.fpsBoost then task.spawn(function() FPS.apply(true) end) end
 
--- Background auto-buy & Garden 100Ud webhook watcher (attribute-only, never moves character; paused during Tutorial & Trade)
+-- Background auto-buy watcher (attribute-only, never moves character; paused during Tutorial & Trade)
 task.spawn(function()
     while alive and gui.Parent do
         if not TUT.isNeeded() and not TRD.busy() then
             pcall(AC.stepTrainUpgrade)
             pcall(AC.stepTrails)
             pcall(AC.stepMounts)
-            pcall(AC.checkGardenWebhook)
         end
         task.wait(3)
     end
@@ -2511,11 +2152,29 @@ function AC.maxXForZone(mz)
     return math.min(1550, 140 + (mz or 1) * 56)
 end
 
+-- ===== Blacklist pohon yang gagal/error ditebang =====
+-- Kenapa: pohon yang error/gagal pas ditebang (unreachable, prompt tak selesai, dll) akan
+-- ditemukan ULANG oleh scanChoco tiap siklus lalu dicoba lagi tanpa henti -> karakter mandek
+-- di pohon rusak ("diem"), dan path "kosong -> pulang + latihan" tak pernah tercapai. Dengan
+-- menandai pohon itu buruk selama 25 dtk, scan melewatinya; kalau tak ada choco lain lagi,
+-- chocoCycle masuk cabang kosong -> gotoTrainPad (pulang + latihan). 25 dtk cukup pendek untuk
+-- dicoba lagi nanti (buah/mutasi bisa berubah, jalur bisa terbuka).
+AC.badTrees = {}
+function AC.markBadTree(id)
+    if id then AC.badTrees[id] = os.clock() + 25 end
+end
+function AC.treeBad(id)
+    local exp = AC.badTrees[id]
+    if not exp then return false end
+    if os.clock() > exp then AC.badTrees[id] = nil; return false end
+    return true
+end
+
 function AC.collectLiveChoco(mz, refPos)
     local found, seen = {}, {}
     for _, tr in ipairs(CollectionService:GetTagged("FruitTree")) do
         local id = tostring(tr:GetAttribute("TreeId") or tr:GetDebugId())
-        if tr:GetAttribute("State") == "Standing" and isChocoMut(tr:GetAttribute("Mutation")) then
+        if tr:GetAttribute("State") == "Standing" and isChocoMut(tr:GetAttribute("Mutation")) and not AC.treeBad(id) then
             local z = tonumber(tr:GetAttribute("Zone")) or 0
             local hb = tr:FindFirstChild("Hitbox")
             if z <= mz and hb and hb:IsA("BasePart") and not seen[id] then
@@ -2528,7 +2187,7 @@ function AC.collectLiveChoco(mz, refPos)
     end
     local now = os.clock()
     for id, e in pairs(cache) do
-        if not seen[id] and e and (now - (e.t or 0)) < 18 and (e.zone or 99) <= mz and e.pos then
+        if not seen[id] and not AC.treeBad(id) and e and (now - (e.t or 0)) < 18 and (e.zone or 99) <= mz and e.pos then
             seen[id] = true
             found[#found + 1] = { id = id, x = e.pos.X, z = e.pos.Z, zone = e.zone or 0 }
         end
@@ -2710,6 +2369,7 @@ end
 function AC.pickupNear(anchor, preFruit, budget)
     local h = AC.hum()
     local t0 = os.clock()
+    local nextPromptAt = 0
     while os.clock() - t0 < budget do
         if not alive or not S.autoChoco then return false end
         if LP:GetAttribute("CarriedFruit") ~= nil then return true end
@@ -2721,19 +2381,30 @@ function AC.pickupNear(anchor, preFruit, budget)
                     local okp, mp = pcall(function() return m:GetPivot().Position end)
                     if okp then
                         local d = (mp - anchor).Magnitude
-                        if d <= 35 and (not bd or d < bd) then best, bp, bd = m, mp, d end
+                        if d <= 40 and (not bd or d < bd) then best, bp, bd = m, mp, d end
                     end
                 end
             end
         end
         if best then
             local pr = best:FindFirstChildWhichIsA("ProximityPrompt", true)
-            if pr then pcall(function() fireproximityprompt(pr) end) end
             local p = AC.pos()
-            if h and p then
+            if p then
                 local dx, dz = p.X - bp.X, p.Z - bp.Z
-                if math.sqrt(dx * dx + dz * dz) > 14 then
+                local dist = math.sqrt(dx * dx + dz * dz)
+                -- Prompt "Pick up" punya MaxActivationDistance ~10 dan HoldDuration 0.5.
+                -- Dulu: baru jalan kalau >14 stud, jadi di 11-14 stud karakter diem
+                -- sementara prompt (jauh) gagal terus -> fruit tak pernah terambil.
+                if h and dist > 6 then
                     h:MoveTo(Vector3.new(bp.X, p.Y, bp.Z))
+                end
+                local reach = math.max(8, (pr and pr.MaxActivationDistance or 10) - 1)
+                if pr and pr.Enabled and dist <= reach and os.clock() >= nextPromptAt then
+                    -- Potassium butuh argumen hold; tanpa HoldDuration prompt 0.5 dtk
+                    -- tidak pernah selesai. Spasi 0.55 dtk supaya hold tidak di-reset.
+                    nextPromptAt = os.clock() + 0.55
+                    local hold = math.max(0.1, pr.HoldDuration or 0)
+                    pcall(function() fireproximityprompt(pr, hold) end)
                 end
             end
         end
@@ -2742,13 +2413,67 @@ function AC.pickupNear(anchor, preFruit, budget)
     return LP:GetAttribute("CarriedFruit") ~= nil
 end
 
+-- Jalan kaki keluar hutan sampai depan gerbang (X < hx-5) lewat jalan tengah.
+-- Kenapa: tombol Travel disembunyikan & server menolak Travel("Base") selama karakter
+-- masih di zona hutan (PvP). Dulu gotoTrainPad memanggil travel("Base") dari tengah
+-- hutan, gagal diam-diam, lalu chocoCycle memindai terus di tempat yang sama (diam).
+function AC.walkOutOfForest(budget)
+    AC.disarmAxe()
+    local h = AC.hum()
+    local hx, hz = AC.homePos()
+    local p = AC.pos()
+    if not (h and p) then return false end
+    if p.X < hx - 5 then return true end
+    local function stopWalk()
+        return (not alive) or (not S.autoChoco) or AC.preempt()
+    end
+    AC.alignToRoad(hz, 4, 7, stopWalk)
+    local t0 = os.clock()
+    local last = AC.pos() or p
+    local stuck = 0
+    while os.clock() - t0 < (budget or 75) do
+        if stopWalk() then return false end
+        local cur = AC.pos()
+        if not cur then return false end
+        if cur.X < hx - 5 then return true end
+        local aim
+        if math.abs(cur.Z - hz) > 6 then
+            aim = Vector3.new(cur.X, cur.Y, hz)
+        else
+            -- Langkah besar ke -X, berhenti tepat di depan gerbang (hx-6).
+            aim = Vector3.new(math.max(hx - 6, cur.X - 45), cur.Y, hz)
+        end
+        h:MoveTo(AC.dodge(aim))
+        AC.msg = "pulang ke Base"
+        task.wait(0.12)
+        local np = AC.pos()
+        if np and (np - last).Magnitude < 0.8 then
+            stuck = stuck + 1
+            if stuck >= 3 then h.Jump = true end
+        else
+            stuck = 0
+        end
+        last = np or last
+        if stuck >= 12 then
+            -- Tetap nyangkut (pohon/pagar): lompat dan lanjut supaya tidak macet selamanya.
+            h.Jump = true
+            stuck = 0
+        end
+    end
+    local endP = AC.pos()
+    return endP ~= nil and endP.X < hx - 5
+end
+
 function AC.travel(dest)
     if not AC.travelRemote then return false end
     if dest == "Base" and LP:GetAttribute("CarriedFruit") ~= nil then return false end
     local hx = AC.homePos()
     local function atDest(p)
         if not p then return false end
-        if dest == "Base" then return p.X < hx - 5 end
+        -- Pakai hx-30, bukan hx-5: Travel("Trees") mendarat di x~83 (hx-8), jadi
+        -- cek lama mengira sudah di Base padahal baru di gerbang Farm -> Travel tidak
+        -- pernah menunggu teleport dan gotoTrainPad menganggap dirinya sudah pulang.
+        if dest == "Base" then return p.X < hx - 30 end
         if dest == "Trees" then return p.X >= hx - 35 and p.X <= hx + 20 end
         return false
     end
@@ -2776,8 +2501,19 @@ end
 function AC.ensureInBase()
     local hx = AC.homePos()
     local p = AC.pos()
-    if p and p.X < hx - 5 then return true end
-    return AC.travel("Base")
+    if not p then return false end
+    if p.X >= hx - 5 then
+        -- Masih di hutan/PvP: Travel ditolak server, jadi jalan kaki dulu keluar.
+        if not AC.walkOutOfForest(75) then return false end
+        p = AC.pos()
+        if not p then return false end
+    end
+    -- Di gerbang Farm (x ~83-86) belum benar-benar di Base: pakai patokan pad sendiri.
+    local world = AC.ownPadWorld()
+    if p.X < hx - 30 and (not world or (p - world).Magnitude <= 80) then return true end
+    if not AC.travel("Base") then return false end
+    p = AC.pos()
+    return p ~= nil and p.X < hx - 30
 end
 
 -- Straight return along center road (Z = hz ~ 0) across ForestCurtain until deposited,
@@ -2889,10 +2625,16 @@ function AC.waitAtFarmCurtain(mz)
         local me = AC.pos()
         if not me then task.wait(0.1); continue end
 
-        -- Go to Farm ONCE if in Base/Lobby or still behind trees during closed curtain (never bounce to Base!)
-        if me.X < hx - 30 or me.X > hx + 2 then
+        -- Dari Base/Lobby: Travel("Trees") (aman, di luar PvP). Dari dalam hutan: jalan
+        -- kaki keluar dulu -- Travel ditolak server selama karakter di zona hutan.
+        if me.X < hx - 30 then
             AC.msg = "ke Farm -> tunggu tirai"
             AC.travel("Trees")
+            me = AC.pos()
+            if not me then task.wait(0.1); continue end
+        elseif me.X >= hx - 5 then
+            AC.msg = "pulang ke gerbang"
+            AC.walkOutOfForest(75)
             me = AC.pos()
             if not me then task.wait(0.1); continue end
         end
@@ -2936,7 +2678,8 @@ function AC.gotoTrainPad()
     local hx = AC.homePos()
     local world = AC.ownPadWorld()
     local me = AC.pos()
-    if (not world) or (me and (me.X >= hx - 5 or (me - world).Magnitude > 60)) then
+    local nearPad = world and me and me.X < hx - 30 and (me - world).Magnitude <= 60
+    if not nearPad then
         if not AC.ensureInBase() then
             AC.msg = "train: belum di Base"
             return false
@@ -2960,6 +2703,7 @@ end
 
 function AC.chocoCycle()
     AC.fastNext = false
+    AC.curChopId = nil -- pohon yg sedang dikerjakan (utk di-blacklist kalau error pas nebang)
     if AC.preempt() then
         AC.disarmAxe()
         return
@@ -3010,6 +2754,7 @@ function AC.chocoCycle()
         if not me then return end
         local c = AC.popBestChoco(AC.chocoList, me)
         if not c or AC.preempt() then return end
+        AC.curChopId = c.id -- ingat pohon ini supaya bisa di-blacklist kalau error
 
         local hx = AC.homePos()
         -- Only Travel("Trees") if we are still in Base/Lobby OR jumping to Farm saves >250 studs
@@ -3022,6 +2767,7 @@ function AC.chocoCycle()
         AC.msg = ("choco z%d (%d)"):format(c.zone, #AC.chocoList + 1)
         if not AC.walkToChoco(c.x, c.z, 30) then
             if AC.curtain() then AC.chocoList = nil; return end
+            AC.markBadTree(c.id) -- tak terjangkau: lewati biar tak nyangkut di sini terus
             AC.msg = "walk stuck"
             return
         end
@@ -3044,9 +2790,11 @@ function AC.chocoCycle()
 
         AC.msg = "tebang z" .. tostring(c.zone)
         if not AC.chopTree(tr, 25) then
+            AC.markBadTree(c.id) -- gagal nebang: lewati sementara (kalau tak ada choco lain -> pulang latihan)
             AC.msg = "chop gagal"
             return
         end
+        AC.curChopId = nil -- berhasil: tak perlu di-blacklist
 
         if S.pickupFruit then
             AC.msg = "pickup"
@@ -3059,23 +2807,35 @@ function AC.chocoCycle()
                 AC.fastNext = (#AC.chocoList > 0)
             end
         else
-            -- ZERO IDLE: stay in forest and immediately refresh remaining choco targets!
+            -- Tanpa pickup/deposit: cukup tebang (Chocolate langsung masuk). Kalau masih
+            -- ada choco lain lanjut ke sana; kalau habis, siklus berikutnya scan lalu
+            -- pulang ke Base/pad lewat jalan kaki keluar hutan (lihat ensureInBase).
             AC.chocoList = AC.collectLiveChoco(mz, AC.pos())
             AC.fastNext = true
         end
     end)
     AC.disarmAxe()
     AC.busyChop = false
-    if not okRun then error(errRun) end
+    if not okRun then
+        -- ERROR pas nebang: JANGAN re-raise (bikin scheduler mengulang pohon yg sama -> diem).
+        -- Blacklist pohonnya, lalu PULANG + LATIHAN. Siklus berikut pohon ini dilewati; kalau
+        -- tak ada choco lain, cabang kosong -> gotoTrainPad juga. Dua-duanya berujung latihan.
+        if AC.curChopId then AC.markBadTree(AC.curChopId); AC.curChopId = nil end
+        AC.chocoList = nil
+        AC.msg = "chop error -> pulang latihan: " .. tostring(errRun):sub(1, 40)
+        pcall(AC.gotoTrainPad)
+    end
 end
 
--- ===== Same-Server Bot Avoidance (footlessbird*) =====
--- Two footlessbird* bots must NEVER stay in the same server.
+-- ===== Same-Server Bot Avoidance (same-fleet) =====
+-- Two same-fleet bots must NEVER stay in the same server.
 -- Deterministic tie-break: when two bots meet, ONLY the one with the higher UserId
 -- (never the smaller UserId) leaves for a quiet server, preventing both from
 -- hopping out at once or hopping into the same server together.
 local AVOID = {
-    PREFIX = "footlessbird",
+    -- Prefix nama fleet (lowercase; nama dicek setelah di-lowercase). Satu nama
+    -- dianggap bot bila diawali SALAH SATU prefix ini + akhiran acak (mis. satesmax123).
+    PREFIXES = { "josemaxis", "satesmax", "wisnuontop", "bimaxfarm", "toscaxx" },
     HOP_MAX = 7,
     TRY_LIMIT = 6,
     FALLBACK_MAX = 2,
@@ -3091,11 +2851,14 @@ local AVOID = {
 
 function AVOID.isBotName(name)
     if type(name) ~= "string" then return false end
-    -- Nama bot: "footlessbird" + huruf/angka acak (mis. footlessbirdaowk599).
-    -- Dinormalisasi dulu supaya beda huruf besar/kecil atau garis bawah tetap kena.
-    local low = string.lower(name)
-    low = string.gsub(low, "[^%w]", "")
-    return string.sub(low, 1, #AVOID.PREFIX) == AVOID.PREFIX
+    -- Nama bot: salah satu prefix fleet + huruf/angka acak (mis. satesmax123).
+    -- Dinormalisasi dulu (lowercase + buang non-alfanumerik) supaya beda huruf
+    -- besar/kecil atau garis bawah tetap kena.
+    local low = string.gsub(string.lower(name), "[^%w]", "")
+    for _, pre in ipairs(AVOID.PREFIXES) do
+        if string.sub(low, 1, #pre) == pre then return true end
+    end
+    return false
 end
 
 function AVOID.siblingToAvoid()
@@ -3287,9 +3050,6 @@ task.spawn(function()
             AC.msg = ""
             TRD.doSendMain()
             task.wait(0.2)
-        elseif S.autoGarden and AC.stepGarden() then
-            -- Priority 4: Auto Garden (Unlock + Fertilizer Lv1 + Quantum Berry < 100Ud)
-            task.wait(0.15)
         elseif S.autoChoco and AC.Trees then
             -- Priority 5: Auto Chop Choco (zero idle between trees)
             local ok, err = pcall(AC.chocoCycle)
@@ -3359,6 +3119,39 @@ do
         if p and os.clock() - lastTick > 0.1 then
             lastTick = os.clock()
             sweep(p.Position)
+        end
+    end)
+end
+
+-- ===== Noclip: tembus SELURUH karakter (Risk cuma tree/wall; dekorasi lain tetap nyangkut) =====
+-- Humanoid tetap deteksi lantai lewat raycast sendiri, jadi karakter TIDAK jatuh walau semua
+-- BasePart CanCollide=false; yang hilang cuma tabrakan ke samping (dekorasi/benda nyangkut).
+do
+    local saved = {} -- part -> CanCollide asli (selalu true; kita cuma sentuh yang tadinya collidable)
+    local function restoreAll()
+        for part, orig in pairs(saved) do
+            if part.Parent then pcall(function() part.CanCollide = orig end) end
+            saved[part] = nil
+        end
+    end
+    local conn
+    conn = RunService.Stepped:Connect(function()
+        if not alive or not gui.Parent then conn:Disconnect(); restoreAll(); return end
+        if not S.noclip then
+            if next(saved) then restoreAll() end
+            return
+        end
+        local c = AC.char()
+        if not c then return end
+        for _, part in ipairs(c:GetDescendants()) do
+            if part:IsA("BasePart") and part.CanCollide then
+                if saved[part] == nil then saved[part] = true end
+                part.CanCollide = false
+            end
+        end
+        -- buang entri part lama saat respawn (karakter ganti) biar tabel tidak menumpuk
+        for part in pairs(saved) do
+            if not part.Parent then saved[part] = nil end
         end
     end)
 end
