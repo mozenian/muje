@@ -2941,7 +2941,10 @@ local AVOID = {
     -- Prefix nama fleet (lowercase; nama dicek setelah di-lowercase). Satu nama
     -- dianggap bot bila diawali SALAH SATU prefix ini + akhiran acak (mis. satesmax123).
     PREFIXES = { "josemaxis", "satesmax", "wisnuontop", "bimaxfarm", "toscaxx" },
-    HOP_MAX = 7,
+    -- Batas huni server. Dipakai dua arah: (1) kandidat server tujuan harus < HOP_MAX
+    -- orang (cari yang paling sepi), dan (2) begitu populasi server sekarang MELEBIHI
+    -- HOP_MAX (orang ke-6 masuk) -> bot pindah. Lihat AVOID.checkNow.
+    HOP_MAX = 5,
     TRY_LIMIT = 6,
     FALLBACK_MAX = 2,
     HOP_TIMEOUT = 25,
@@ -3109,6 +3112,13 @@ function AVOID.checkNow()
         end
     end
     if TRD.busy() then return end -- never abandon an active/sending trade mid-dialog
+    -- Batas populasi: bot wajib di server sepi. Begitu orang ke-(HOP_MAX+1) masuk ->
+    -- pindah ke server < HOP_MAX orang. Berlaku untuk SEMUA bot (tak perlu kenal nama,
+    -- karena akun fleet pakai nama acak), kecuali akun main yang harus diam nerima trade.
+    if not TRD.isSelfMain and #Players:GetPlayers() > AVOID.HOP_MAX then
+        AVOID.startHop(("ramai %d org"):format(#Players:GetPlayers()))
+        return
+    end
     local sib = AVOID.siblingToAvoid()
     if sib then
         AVOID.startHop(sib.Name)
@@ -3116,7 +3126,9 @@ function AVOID.checkNow()
 end
 
 AVOID.joinConn = Players.PlayerAdded:Connect(function(p)
-    if alive and S.avoidSameBot and AVOID.isBotName(p.Name) then
+    -- Cek tiap ada yang join (bukan cuma bot): batas populasi harus bereaksi ke
+    -- pemain mana pun. checkNow sendiri sudah dijaga throttle + status trade.
+    if alive and S.avoidSameBot then
         task.delay(0.5, AVOID.checkNow)
     end
 end)
