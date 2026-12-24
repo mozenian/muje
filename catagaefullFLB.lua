@@ -63,6 +63,10 @@ local S = {
                           -- engine AVOID dibiarkan ada tapi inert karena flag ini selalu false)
     fpsBoost = true,      -- default ON: reduce shadows/particles/post-effects for higher FPS
     antiAfk = true,       -- default ON: multi-layer Anti-AFK (Idled + UIS InputBegan for AfkHopClient)
+    monEvent = true,      -- default ON (penting): deteksi target EVENT-DRIVEN. Listener Mutation/State/
+                          -- HangingFruit tiap pohon -> lapor DETIK itu, tak nunggu sweep ~10 dtk (target
+                          -- sering ketebang < 10 dtk). Juga lepas `reported` saat pohon KELUAR status
+                          -- target -> kemunculan berikutnya (mutasi sama) di server yang sama dilapor lagi.
 }
 
 local CFG_FILE = "flb_choco_config_v3.json"
@@ -70,7 +74,7 @@ local PERSIST = {
     "espOn", "deepScan", "monitor", "pickupFruit",
     "antiHit", "risk", "noclip", "autoTrails", "autoMounts", "autoTrainUp",
     "autoTrade", "tradePoints", "autoSendMain", "autoTutorial",
-    "fpsBoost", "antiAfk",
+    "fpsBoost", "antiAfk", "monEvent",
 }
 
 local function saveCfg()
@@ -1535,6 +1539,91 @@ function MON.onSweep(found)
     MON.saveStat()
 end
 
+-- ===== Monitor EVENT-DRIVEN (lapor target SEKETIKA, tak nunggu sweep) =====
+-- KENAPA: sweep baca pohon tiap ~10 dtk; target sering ketebang < 10 dtk (chat "appeared ->
+-- took" beruntun) jadi jendela Standing-nya lewat di antara sweep -> alert mengering walau
+-- akun monitor jelas ADA di server itu (sudah pernah lapor). Listener GetAttributeChangedSignal
+-- menembak DETIK pohon jadi target. BONUS DEDUP: reported[id] tak pernah bersih seumur sesi, jadi
+-- pohon yg pernah dilapor lalu MUNCUL target lagi (mutasi sama) di-diamkan. checkTree melepas tanda
+-- saat pohon KELUAR status target (Felled / bukan target) -> kemunculan berikutnya dilapor lagi.
+-- Dedup dibagi dgn sweep (MON.reported) -> event & sweep tak pernah dobel kirim satu target.
+MON.pending = {}
+MON.flushScheduled = false
+MON.EVENT_DEBOUNCE = 1.2   -- kumpulkan burst reset jadi satu webhook (hindari spam + rate limit Discord)
+MON.hooked = setmetatable({}, { __mode = "k" })  -- pohon yg sudah dipasangi listener (weak: ikut GC saat stream-out)
+MON.evtHits = 0
+
+function MON.flushPending()
+    MON.flushScheduled = false
+    if not (S.monitor and S.monEvent) then MON.pending = {} return end
+    local baru, baruIds, found = {}, {}, {}
+    for id, data in pairs(MON.pending) do
+        found[id] = data
+        local sig = tostring(data.mut) .. "|" .. tostring(data.giant or 0)
+        if MON.reported[id] ~= sig then
+            MON.reported[id] = sig
+            baru[#baru + 1] = data
+            baruIds[#baruIds + 1] = id
+        end
+    end
+    MON.pending = {}
+    if next(found) then pcall(MON.ping, found) end   -- relay daftar server ke frame juga (biar entri segar)
+    if #baru > 0 then
+        MON.hits = MON.hits + 1
+        MON.evtHits = MON.evtHits + 1
+        print(("[MON-EVENT] lapor %d target (event-driven)"):format(#baru))
+        task.spawn(function()
+            local ok = MON.sendWebhook(baru)
+            if not ok then for _, id in ipairs(baruIds) do MON.reported[id] = nil end end
+        end)
+        MON.saveStat()
+    end
+end
+
+function MON.queue(id, data)
+    MON.pending[id] = data
+    if not MON.flushScheduled then
+        MON.flushScheduled = true
+        task.delay(MON.EVENT_DEBOUNCE, MON.flushPending)
+    end
+end
+
+function MON.checkTree(tree)
+    if not (S.monitor and S.monEvent) then return end
+    local id = tostring(tree:GetAttribute("TreeId") or tree:GetDebugId())
+    local mut = tostring(tree:GetAttribute("Mutation"))
+    local giant = tonumber(tree:GetAttribute("Giant")) or 0
+    if tree:GetAttribute("State") == "Standing" and tree:FindFirstChild("HangingFruit")
+        and MON.isTarget(mut, giant) then
+        MON.queue(id, {
+            fruit = tostring(tree:GetAttribute("Fruit")),
+            mut = mut, giant = giant,
+            zone = tonumber(tree:GetAttribute("Zone")) or 0,
+        })
+    elseif MON.reported[id] ~= nil then
+        -- pohon keluar dari status target -> lepas tanda biar kemunculan berikutnya dilapor lagi
+        MON.reported[id] = nil
+    end
+end
+
+function MON.hookTree(tree)
+    if MON.hooked[tree] then return end
+    MON.hooked[tree] = true
+    local function cb() task.spawn(function() pcall(MON.checkTree, tree) end) end
+    pcall(function() tree:GetAttributeChangedSignal("Mutation"):Connect(cb) end)
+    pcall(function() tree:GetAttributeChangedSignal("State"):Connect(cb) end)
+    pcall(function() tree:GetAttributeChangedSignal("Giant"):Connect(cb) end)
+    pcall(function() tree.ChildAdded:Connect(function(c) if c.Name == "HangingFruit" then cb() end end) end)
+    cb()   -- cek awal: tangkap target yang SUDAH berdiri saat pohon pertama kelihatan / stream-in
+end
+
+function MON.startEvents()
+    if MON.eventsStarted then return end
+    MON.eventsStarted = true
+    for _, t in ipairs(CollectionService:GetTagged("FruitTree")) do MON.hookTree(t) end
+    CollectionService:GetInstanceAddedSignal("FruitTree"):Connect(MON.hookTree)
+end
+
 -- ===== Cache & Stream Scanner (Chocolate ONLY + optional Monitor capture) =====
 local cache = {}
 
@@ -1651,6 +1740,9 @@ pcall(function()
     markerGui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
 end)
 if not markerGui.Parent then markerGui.Parent = game:GetService("CoreGui") end
+
+-- Monitor event-driven: pasang listener per pohon -> target dilapor SEKETIKA (tak nunggu sweep).
+if S.monEvent then task.spawn(MON.startEvents) end
 
 task.spawn(function()
     while alive and markerGui.Parent do
@@ -1797,7 +1889,7 @@ pcall(function()
 end)
 if not gui.Parent then gui.Parent = game:GetService("CoreGui") end
 
-local PANEL_H = 624
+local PANEL_H = 508
 local main = mk("Frame", {
     Size = UDim2.fromOffset(240, PANEL_H),
     Position = UDim2.new(0, 20, 0, 20),
@@ -1886,39 +1978,35 @@ end
 
 local bESP = rowBtn(36)
 local bDeep = rowBtn(65)
-local bMonitor = rowBtn(94)
 
 mk("TextLabel", {
-    Size = UDim2.new(1, -20, 0, 15), Position = UDim2.fromOffset(10, 123),
+    Size = UDim2.new(1, -20, 0, 15), Position = UDim2.fromOffset(10, 94),
     BackgroundTransparency = 1, Text = "— Auto Choco —",
     TextColor3 = Color3.fromRGB(215, 165, 120), Font = Enum.Font.GothamBold, TextSize = 11,
 }, main)
 
-AC.bChoco = rowBtn(140)
-AC.bPickup = rowBtn(169)
-AC.bAnti = rowBtn(198)
-AC.bRisk = rowBtn(227)
+AC.bChoco = rowBtn(111)
+AC.bPickup = rowBtn(140)
+AC.bAnti = rowBtn(169)
+AC.bRisk = rowBtn(198)
 
 mk("TextLabel", {
-    Size = UDim2.new(1, -20, 0, 15), Position = UDim2.fromOffset(10, 256),
+    Size = UDim2.new(1, -20, 0, 15), Position = UDim2.fromOffset(10, 227),
     BackgroundTransparency = 1, Text = "— Auto Buy / Utils —",
     TextColor3 = Color3.fromRGB(215, 165, 120), Font = Enum.Font.GothamBold, TextSize = 11,
 }, main)
 
-AC.bTrails = rowBtn(273)
-AC.bMounts = rowBtn(302)
-AC.bTrainUp = rowBtn(331)
-AC.bTrade = rowBtn(360)
-AC.bTradePts = rowBtn(389)
-AC.bSendMain = rowBtn(418)
-AC.bTutorial = rowBtn(447)
-AC.bFps = rowBtn(476)
-AC.bAntiAfk = rowBtn(505)
-AC.bNoclip = rowBtn(534)
+AC.bTrails = rowBtn(244)
+AC.bMounts = rowBtn(273)
+AC.bTrainUp = rowBtn(302)
+AC.bTutorial = rowBtn(331)
+AC.bFps = rowBtn(360)
+AC.bAntiAfk = rowBtn(389)
+AC.bNoclip = rowBtn(418)
 
 local status = mk("TextLabel", {
     Size = UDim2.new(1, -20, 0, 52),
-    Position = UDim2.fromOffset(10, 564),
+    Position = UDim2.fromOffset(10, 448),
     BackgroundColor3 = Color3.fromRGB(16, 14, 12),
     BorderSizePixel = 0,
     Text = "",
@@ -1939,8 +2027,6 @@ local function refresh()
     bESP.BackgroundColor3 = S.espOn and Color3.fromRGB(130, 82, 48) or Color3.fromRGB(120, 56, 56)
     bDeep.Text = "Deep Scan (far): " .. (S.deepScan and "ON" or "OFF")
     bDeep.BackgroundColor3 = tcolor(S.deepScan)
-    bMonitor.Text = "Monitor Webhook: " .. (S.monitor and "ON" or "OFF")
-    bMonitor.BackgroundColor3 = S.monitor and Color3.fromRGB(46, 112, 74) or Color3.fromRGB(58, 48, 42)
 
     AC.bChoco.Text = "Auto Chop Choco: " .. (S.autoChoco and "ON" or "OFF")
     AC.bChoco.BackgroundColor3 = S.autoChoco and Color3.fromRGB(64, 126, 72) or Color3.fromRGB(58, 48, 42)
@@ -1957,12 +2043,6 @@ local function refresh()
     AC.bMounts.BackgroundColor3 = tcolor(S.autoMounts)
     AC.bTrainUp.Text = "Auto Up Training: " .. (S.autoTrainUp and "ON" or "OFF")
     AC.bTrainUp.BackgroundColor3 = tcolor(S.autoTrainUp)
-    AC.bTrade.Text = "Auto Trade (QB): " .. (S.autoTrade and "ON" or "OFF")
-    AC.bTrade.BackgroundColor3 = tcolor(S.autoTrade)
-    AC.bTradePts.Text = "Trade + Points: " .. (S.tradePoints and "ON" or "OFF")
-    AC.bTradePts.BackgroundColor3 = tcolor(S.tradePoints)
-    AC.bSendMain.Text = "Send Main (P+Choc): " .. (S.autoSendMain and "ON" or "OFF")
-    AC.bSendMain.BackgroundColor3 = S.autoSendMain and Color3.fromRGB(46, 112, 74) or Color3.fromRGB(58, 48, 42)
     AC.bTutorial.Text = "Auto Tutorial: " .. (S.autoTutorial and "ON" or "OFF")
     AC.bTutorial.BackgroundColor3 = tcolor(S.autoTutorial)
     AC.bFps.Text = "FPS Boost: " .. (S.fpsBoost and "ON" or "OFF")
@@ -1988,7 +2068,6 @@ end
 
 bESP.MouseButton1Click:Connect(function() S.espOn = not S.espOn; saveCfg(); refresh() end)
 bDeep.MouseButton1Click:Connect(function() S.deepScan = not S.deepScan; saveCfg(); refresh() end)
-bMonitor.MouseButton1Click:Connect(function() S.monitor = not S.monitor; saveCfg(); refresh() end)
 AC.bChoco.MouseButton1Click:Connect(function() S.autoChoco = not S.autoChoco; AC.chocoList = nil; saveCfg(); refresh() end)
 AC.bPickup.MouseButton1Click:Connect(function() S.pickupFruit = not S.pickupFruit; saveCfg(); refresh() end)
 AC.bAnti.MouseButton1Click:Connect(function() S.antiHit = not S.antiHit; saveCfg(); refresh() end)
@@ -1996,9 +2075,6 @@ AC.bRisk.MouseButton1Click:Connect(function() S.risk = not S.risk; saveCfg(); re
 AC.bTrails.MouseButton1Click:Connect(function() S.autoTrails = not S.autoTrails; saveCfg(); refresh() end)
 AC.bMounts.MouseButton1Click:Connect(function() S.autoMounts = not S.autoMounts; saveCfg(); refresh() end)
 AC.bTrainUp.MouseButton1Click:Connect(function() S.autoTrainUp = not S.autoTrainUp; saveCfg(); refresh() end)
-AC.bTrade.MouseButton1Click:Connect(function() S.autoTrade = not S.autoTrade; saveCfg(); refresh() end)
-AC.bTradePts.MouseButton1Click:Connect(function() S.tradePoints = not S.tradePoints; saveCfg(); refresh() end)
-AC.bSendMain.MouseButton1Click:Connect(function() S.autoSendMain = not S.autoSendMain; saveCfg(); refresh() end)
 AC.bTutorial.MouseButton1Click:Connect(function()
     S.autoTutorial = not S.autoTutorial
     if not S.autoTutorial then TUT.setAutoSwing(false); AC.disarmAxe(); TUT.msg = "" end
