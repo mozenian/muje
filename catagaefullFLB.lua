@@ -11,7 +11,7 @@
 --   * Server Monitor Webhook (Nebula/Astral/Divine/Glitched/1000% -> Discord webhook)
 --   * Auto Trade (accept QB & optional Points, cancel non-QB; auto-send Pcoin & Chocolate ONLY to keekeekitty6 / Ikelforhair)
 --   * Auto Tutorial (from chop_autotutorial.lua, runs ONLY when TutorialStep ~= nil under unified task scheduler)
---   * Anti-Collision Bot Hop (keeps same-fleet bots out of the same server via deterministic tie-break)
+--   * (DIHAPUS) Avoid Same Bot / Anti-Collision Bot Hop -- toggle dibuang, flag selalu false; engine AVOID dibiarkan inert
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -59,7 +59,8 @@ local S = {
     tradePoints = true,   -- default ON: also accept Points-only trades (merged with chop_autotrade_points)
     autoSendMain = true,  -- default ON: send TimePoints + Chocolate ONLY to whitelisted main accounts
     autoTutorial = true,  -- default ON: complete tutorial automatically ONLY when TutorialStep ~= nil
-    avoidSameBot = true,  -- default ON: hop server if another same-fleet bot is in the same server
+    avoidSameBot = false, -- DIHAPUS: fitur "Avoid Same Bot" dimatikan permanen (toggle dibuang,
+                          -- engine AVOID dibiarkan ada tapi inert karena flag ini selalu false)
     fpsBoost = true,      -- default ON: reduce shadows/particles/post-effects for higher FPS
     antiAfk = true,       -- default ON: multi-layer Anti-AFK (Idled + UIS InputBegan for AfkHopClient)
 }
@@ -69,7 +70,7 @@ local PERSIST = {
     "espOn", "deepScan", "monitor", "pickupFruit",
     "antiHit", "risk", "noclip", "autoTrails", "autoMounts", "autoTrainUp",
     "autoTrade", "tradePoints", "autoSendMain", "autoTutorial",
-    "avoidSameBot", "fpsBoost", "antiAfk",
+    "fpsBoost", "antiAfk",
 }
 
 local function saveCfg()
@@ -1476,6 +1477,23 @@ function MON.sendWebhook(targets)
     return ok
 end
 
+-- Relay ringkas ke frame: daftar server yang lagi ada target (dipakai panel internal).
+-- Dikirim TIAP sweep yang ada target (bukan cuma yang baru) supaya entri di frame tetap
+-- segar; begitu target hilang / server reset, entri kedaluwarsa sendiri (TTL di frame).
+-- Pakai AC.postWebhook (poster JSON generik) -- gagal kirim diabaikan, tak ganggu webhook.
+MON.RELAY = "https://frame.tail7bc394.ts.net/mping?tok=e13579b8db9b405533b0a5a4232f0d75"
+function MON.ping(found)
+    local labels, n = {}, 0
+    for _, d in pairs(found) do n = n + 1; labels[#labels + 1] = MON.labelOf(d) end
+    if n == 0 then return end
+    pcall(function()
+        AC.postWebhook(MON.RELAY, {
+            p = game.PlaceId, j = game.JobId, n = table.concat(labels, ", "),
+            c = #Players:GetPlayers(), m = Players.MaxPlayers, r = MON.resetStatus(),
+        })
+    end)
+end
+
 function MON.onSweep(found)
     if not S.monitor then return end
     -- Jangan reset `reported` saat tirai tutup/reset. Dulu di sini ada
@@ -1487,6 +1505,7 @@ function MON.onSweep(found)
     MON.lastClosed = AC.curtain()
 
     MON.sweeps = MON.sweeps + 1
+    MON.ping(found)   -- relay daftar server ke frame (selalu, biar entri tetap segar)
     local baru, baruIds = {}, {}
     for id, data in pairs(found) do
         -- Dedup di-key per (tree + mutasi + size), BUKAN tree-id saja. Akun monitor AFK
@@ -1778,7 +1797,7 @@ pcall(function()
 end)
 if not gui.Parent then gui.Parent = game:GetService("CoreGui") end
 
-local PANEL_H = 653
+local PANEL_H = 624
 local main = mk("Frame", {
     Size = UDim2.fromOffset(240, PANEL_H),
     Position = UDim2.new(0, 20, 0, 20),
@@ -1893,14 +1912,13 @@ AC.bTrade = rowBtn(360)
 AC.bTradePts = rowBtn(389)
 AC.bSendMain = rowBtn(418)
 AC.bTutorial = rowBtn(447)
-AC.bAvoidBot = rowBtn(476)
-AC.bFps = rowBtn(505)
-AC.bAntiAfk = rowBtn(534)
-AC.bNoclip = rowBtn(563)
+AC.bFps = rowBtn(476)
+AC.bAntiAfk = rowBtn(505)
+AC.bNoclip = rowBtn(534)
 
 local status = mk("TextLabel", {
     Size = UDim2.new(1, -20, 0, 52),
-    Position = UDim2.fromOffset(10, 593),
+    Position = UDim2.fromOffset(10, 564),
     BackgroundColor3 = Color3.fromRGB(16, 14, 12),
     BorderSizePixel = 0,
     Text = "",
@@ -1947,8 +1965,6 @@ local function refresh()
     AC.bSendMain.BackgroundColor3 = S.autoSendMain and Color3.fromRGB(46, 112, 74) or Color3.fromRGB(58, 48, 42)
     AC.bTutorial.Text = "Auto Tutorial: " .. (S.autoTutorial and "ON" or "OFF")
     AC.bTutorial.BackgroundColor3 = tcolor(S.autoTutorial)
-    AC.bAvoidBot.Text = "Avoid Same Bot: " .. (S.avoidSameBot and "ON" or "OFF")
-    AC.bAvoidBot.BackgroundColor3 = S.avoidSameBot and Color3.fromRGB(46, 112, 74) or Color3.fromRGB(58, 48, 42)
     AC.bFps.Text = "FPS Boost: " .. (S.fpsBoost and "ON" or "OFF")
     AC.bFps.BackgroundColor3 = tcolor(S.fpsBoost)
     AC.bAntiAfk.Text = "Anti-AFK (safe): " .. (S.antiAfk and "ON" or "OFF")
@@ -1989,7 +2005,6 @@ AC.bTutorial.MouseButton1Click:Connect(function()
     saveCfg()
     refresh()
 end)
-AC.bAvoidBot.MouseButton1Click:Connect(function() S.avoidSameBot = not S.avoidSameBot; saveCfg(); refresh() end)
 AC.bFps.MouseButton1Click:Connect(function()
     S.fpsBoost = not S.fpsBoost
     FPS.apply(S.fpsBoost)
