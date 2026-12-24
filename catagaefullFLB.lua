@@ -1593,15 +1593,22 @@ function MON.checkTree(tree)
     local id = tostring(tree:GetAttribute("TreeId") or tree:GetDebugId())
     local mut = tostring(tree:GetAttribute("Mutation"))
     local giant = tonumber(tree:GetAttribute("Giant")) or 0
-    if tree:GetAttribute("State") == "Standing" and tree:FindFirstChild("HangingFruit")
-        and MON.isTarget(mut, giant) then
-        MON.queue(id, {
-            fruit = tostring(tree:GetAttribute("Fruit")),
-            mut = mut, giant = giant,
-            zone = tonumber(tree:GetAttribute("Zone")) or 0,
-        })
+    if MON.isTarget(mut, giant) then
+        -- Masih target (mutasi/giant target). Lapor HANYA saat siap dipanen: Standing + ada
+        -- HangingFruit. Saat DITEBANG (Felled, HangingFruit lepas) mutasi TETAP target -> JANGAN
+        -- bersihkan dedup, biar pohon yg sama tumbuh lagi (mutasi sama) TAK dilapor ulang
+        -- (user: "nebang, pas drop malah muncul lagi"). Dedup lepas hanya saat re-roll asli (di
+        -- cabang elseif), bukan karena ditebang.
+        if tree:GetAttribute("State") == "Standing" and tree:FindFirstChild("HangingFruit") then
+            MON.queue(id, {
+                fruit = tostring(tree:GetAttribute("Fruit")),
+                mut = mut, giant = giant,
+                zone = tonumber(tree:GetAttribute("Zone")) or 0,
+            })
+        end
     elseif MON.reported[id] ~= nil then
-        -- pohon keluar dari status target -> lepas tanda biar kemunculan berikutnya dilapor lagi
+        -- mutasi/giant BERUBAH jadi non-target (re-roll asli) -> lepas tanda biar kemunculan
+        -- target berikutnya (re-roll balik ke target) di pohon ini dilapor lagi.
         MON.reported[id] = nil
     end
 end
